@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals */
 "use strict";
 
-const SW_VERSION = "reader-offline-v14";
+const SW_VERSION = "reader-offline-v15";
 const SHELL_CACHE = `${SW_VERSION}-shell`;
 const CONTENT_CACHE = `${SW_VERSION}-content`;
 
@@ -9,11 +9,20 @@ const CORE_SHELL_URLS = [
   "./",
   "./index.html",
   "./styles.css",
+  "./fonts.css",
   "./app.js",
   "./manifest.json",
   "./app-manifest.json",
   "./vendor/marked.min.js",
   "./vendor/purify.min.js",
+  "./fonts/padauk-400-myanmar.woff2",
+  "./fonts/padauk-400-latin.woff2",
+  "./fonts/padauk-400-latin-ext.woff2",
+  "./fonts/padauk-700-myanmar.woff2",
+  "./fonts/padauk-700-latin.woff2",
+  "./fonts/padauk-700-latin-ext.woff2",
+  "./fonts/inter-latin-var.woff2",
+  "./fonts/inter-latin-ext-var.woff2",
   "./icons/icon.svg",
   "./icons/favicon.svg",
   "./icons/maskable.svg",
@@ -126,6 +135,8 @@ function isStaticMediaPath(pathname) {
     pathname.endsWith(".css") ||
     pathname.endsWith(".js") ||
     pathname.endsWith(".html") ||
+    pathname.endsWith(".woff") ||
+    pathname.endsWith(".woff2") ||
     pathname.endsWith(".png") ||
     pathname.endsWith(".jpg") ||
     pathname.endsWith(".jpeg") ||

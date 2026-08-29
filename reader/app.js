@@ -38,11 +38,20 @@
     "./",
     "./index.html",
     "./styles.css",
+    "./fonts.css",
     "./app.js",
     "./manifest.json",
     "./app-manifest.json",
     "./vendor/marked.min.js",
     "./vendor/purify.min.js",
+    "./fonts/padauk-400-myanmar.woff2",
+    "./fonts/padauk-400-latin.woff2",
+    "./fonts/padauk-400-latin-ext.woff2",
+    "./fonts/padauk-700-myanmar.woff2",
+    "./fonts/padauk-700-latin.woff2",
+    "./fonts/padauk-700-latin-ext.woff2",
+    "./fonts/inter-latin-var.woff2",
+    "./fonts/inter-latin-ext-var.woff2",
     "./icons/icon.svg",
     "./icons/favicon.svg",
     "./icons/maskable.svg",
@@ -62,7 +71,7 @@
   const defaultSettings = {
     theme: "eink",
     fontSize: 19,
-    lineHeight: 1.75,
+    lineHeight: 1.85,
     width: 780,
     autoScrollSpeed: AUTO_SCROLL_SPEED_DEFAULT,
     source: "all",
@@ -1629,21 +1638,34 @@
 
   function renderMarkdownToSafeHtml(markdown, chapterPath) {
     let rendered;
+    const body = prepareChapterMarkdown(markdown);
     try {
       if (window.marked && typeof window.marked.parse === "function") {
-        rendered = window.marked.parse(markdown, {
+        rendered = window.marked.parse(body, {
           mangle: false,
           headerIds: true,
         });
       } else {
-        rendered = `<pre>${escapeHtml(markdown)}</pre>`;
+        rendered = `<pre>${escapeHtml(body)}</pre>`;
       }
     } catch (_) {
-      rendered = `<pre>${escapeHtml(markdown)}</pre>`;
+      rendered = `<pre>${escapeHtml(body)}</pre>`;
     }
 
     const sanitized = sanitizeHtml(rendered);
     return rewriteChapterLinks(sanitized, chapterPath);
+  }
+
+  /* Chapter files carry file scaffolding ("Title: …", a leading markdown
+     H1, and the "Body:" marker). Strip it so only the story text renders;
+     the reader header already shows the chapter title. */
+  function prepareChapterMarkdown(markdown) {
+    let text = String(markdown || "").replace(/^\uFEFF/, "");
+    text = text.replace(/^Title:[^\n]*\r?\n?/i, "");
+    text = text.replace(/^#\s+[^\n]*\r?\n?/, "");
+    text = text.replace(/^Body:[ \t]*/i, "");
+    text = text.replace(/^(?:[ \t]*\r?\n)+/, "");
+    return text;
   }
 
   function sanitizeHtml(html) {
