@@ -655,19 +655,10 @@ aside.sidebar {
     border: 1px solid var(--line);
 }
 
-/* Burmese reading — extra leading for stacked diacritics, book-style justification */
+/* Burmese reading — extra leading for stacked diacritics */
 .content[lang="my"] {
     font-size: calc(var(--reader-font-size) + 1px);
     line-height: calc(var(--reader-line-height) + 0.12);
-    text-align: justify;
-    text-justify: inter-word;
-}
-
-.content[lang="my"] h1,
-.content[lang="my"] h2,
-.content[lang="my"] h3,
-.content[lang="my"] h4 {
-    text-align: start;
 }
 
 /* English reading — classic book serif */
@@ -1028,6 +1019,15 @@ aside.sidebar {
 
 .app-shell.reader-chrome-hidden .toolbar,
 .app-shell.reader-chrome-hidden .control-bubble-nav {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* While the settings sheet is open (mobile bottom sheet), clear the
+   floating controls so they don't sit on top of it */
+.app-shell.settings-open .control-bubble-nav,
+.app-shell.settings-open .auto-scroll-control,
+.app-shell.settings-open .scroll-to-top {
     opacity: 0;
     pointer-events: none;
 }

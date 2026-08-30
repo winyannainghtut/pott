@@ -541,6 +541,9 @@
       updateStats();
     }
     if (els.settingsPanel) els.settingsPanel.hidden = !state.settingsOpen;
+    if (els.appShell) {
+      els.appShell.classList.toggle("settings-open", state.settingsOpen);
+    }
 
     const expanded = state.settingsOpen ? "true" : "false";
     const label = state.settingsOpen ? "Close settings" : "Open settings";
@@ -1658,12 +1661,15 @@
 
   /* Chapter files carry file scaffolding ("Title: …", a leading markdown
      H1, and the "Body:" marker). Strip it so only the story text renders;
-     the reader header already shows the chapter title. */
+     the reader header already shows the chapter title. The markers vary
+     across files ("Title:" vs "Title :", own line vs inline), and blank
+     lines can sit between them, so normalize at each step. */
   function prepareChapterMarkdown(markdown) {
     let text = String(markdown || "").replace(/^\uFEFF/, "");
-    text = text.replace(/^Title:[^\n]*\r?\n?/i, "");
-    text = text.replace(/^#\s+[^\n]*\r?\n?/, "");
-    text = text.replace(/^Body:[ \t]*/i, "");
+    text = text.replace(/^Title[ \t]*:[^\n]*\r?\n?/i, "");
+    text = text.replace(/^#[ \t]+[^\n]*\r?\n?/, "");
+    text = text.replace(/^(?:[ \t]*\r?\n)+/, "");
+    text = text.replace(/^Body[ \t]*:[ \t]*/i, "");
     text = text.replace(/^(?:[ \t]*\r?\n)+/, "");
     return text;
   }
