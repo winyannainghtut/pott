@@ -52,6 +52,8 @@
     "./fonts/inter-latin-var.woff2",
     "./fonts/inter-latin-ext-var.woff2",
     "./fonts/Aka08-Regular.ttf",
+    "./fonts/Aka10-Light.ttf",
+    "./fonts/MasterpieceParabaik.ttf",
     "./fonts/ATest-Light.ttf",
     "./icons/icon.svg",
     "./icons/favicon.svg",
@@ -73,6 +75,8 @@
   const READER_FONTS = new Map([
     ["padauk", '"Padauk", "Myanmar Text", "Pyidaungsu", serif'],
     ["aka08", '"A ka 08", "Padauk", "Myanmar Text", serif'],
+    ["aka10", '"A ka 10 Light", "Padauk", "Myanmar Text", serif'],
+    ["parabaik", '"Masterpiece Parabaik", "Padauk", "Myanmar Text", serif'],
     ["atest", '"A Test Light", "Padauk", "Myanmar Text", serif'],
   ]);
 

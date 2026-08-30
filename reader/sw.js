@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals */
 "use strict";
 
-const SW_VERSION = "reader-offline-v16";
+const SW_VERSION = "reader-offline-v17";
 const SHELL_CACHE = `${SW_VERSION}-shell`;
 const CONTENT_CACHE = `${SW_VERSION}-content`;
 
@@ -24,6 +24,8 @@ const CORE_SHELL_URLS = [
   "./fonts/inter-latin-var.woff2",
   "./fonts/inter-latin-ext-var.woff2",
   "./fonts/Aka08-Regular.ttf",
+  "./fonts/Aka10-Light.ttf",
+  "./fonts/MasterpieceParabaik.ttf",
   "./fonts/ATest-Light.ttf",
   "./icons/icon.svg",
   "./icons/favicon.svg",

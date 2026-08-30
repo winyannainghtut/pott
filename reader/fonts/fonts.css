@@ -156,3 +156,19 @@
   font-display: swap;
   src: url(./fonts/ATest-Light.ttf) format('truetype');
 }
+
+@font-face {
+  font-family: 'A ka 10 Light';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(./fonts/Aka10-Light.ttf) format('truetype');
+}
+
+@font-face {
+  font-family: 'Masterpiece Parabaik';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(./fonts/MasterpieceParabaik.ttf) format('truetype');
+}
