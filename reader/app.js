@@ -37,7 +37,6 @@
     "./",
     "./index.html",
     "./styles.css",
-    "./fonts.css",
     "./app.js",
     "./manifest.json",
     "./app-manifest.json",

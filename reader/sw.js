@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals */
 "use strict";
 
-const SW_VERSION = "reader-offline-v17";
+const SW_VERSION = "reader-offline-v18";
 const SHELL_CACHE = `${SW_VERSION}-shell`;
 const CONTENT_CACHE = `${SW_VERSION}-content`;
 
@@ -9,7 +9,6 @@ const CORE_SHELL_URLS = [
   "./",
   "./index.html",
   "./styles.css",
-  "./fonts.css",
   "./app.js",
   "./manifest.json",
   "./app-manifest.json",
