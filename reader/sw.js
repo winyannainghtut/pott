@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals */
 "use strict";
 
-const SW_VERSION = "reader-offline-v15";
+const SW_VERSION = "reader-offline-v16";
 const SHELL_CACHE = `${SW_VERSION}-shell`;
 const CONTENT_CACHE = `${SW_VERSION}-content`;
 
@@ -23,6 +23,8 @@ const CORE_SHELL_URLS = [
   "./fonts/padauk-700-latin-ext.woff2",
   "./fonts/inter-latin-var.woff2",
   "./fonts/inter-latin-ext-var.woff2",
+  "./fonts/Aka08-Regular.ttf",
+  "./fonts/ATest-Light.ttf",
   "./icons/icon.svg",
   "./icons/favicon.svg",
   "./icons/maskable.svg",
@@ -137,6 +139,7 @@ function isStaticMediaPath(pathname) {
     pathname.endsWith(".html") ||
     pathname.endsWith(".woff") ||
     pathname.endsWith(".woff2") ||
+    pathname.endsWith(".ttf") ||
     pathname.endsWith(".png") ||
     pathname.endsWith(".jpg") ||
     pathname.endsWith(".jpeg") ||

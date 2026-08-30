@@ -657,7 +657,6 @@ aside.sidebar {
 
 /* Burmese reading — extra leading for stacked diacritics */
 .content[lang="my"] {
-    font-size: calc(var(--reader-font-size) + 1px);
     line-height: calc(var(--reader-line-height) + 0.12);
 }
 

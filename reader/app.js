@@ -9,7 +9,7 @@
     return first || "local";
   })();
 
-  const SETTINGS_KEY = `novel_reader_settings_${repoScope}_v2`;
+  const SETTINGS_KEY = `novel_reader_settings_${repoScope}_v3`;
   const LAST_CHAPTER_KEY = `novel_reader_last_chapter_${repoScope}_v2`;
   const PROGRESS_KEY = `novel_reader_scroll_progress_${repoScope}_v2`;
   const BOOKMARKS_KEY = `novel_reader_bookmarks_${repoScope}_v2`;
@@ -17,7 +17,6 @@
   const SW_RELOAD_KEY = `novel_reader_sw_reload_once_${repoScope}_v1`;
 
   /* Legacy keys for migration */
-  const LEGACY_SETTINGS_KEY = "novel_reader_settings_v1";
   const LEGACY_LAST_KEY = "novel_reader_last_chapter_v1";
   const LEGACY_PROGRESS_KEY = "novel_reader_scroll_progress_v1";
 
@@ -52,6 +51,8 @@
     "./fonts/padauk-700-latin-ext.woff2",
     "./fonts/inter-latin-var.woff2",
     "./fonts/inter-latin-ext-var.woff2",
+    "./fonts/Aka08-Regular.ttf",
+    "./fonts/ATest-Light.ttf",
     "./icons/icon.svg",
     "./icons/favicon.svg",
     "./icons/maskable.svg",
@@ -68,13 +69,22 @@
     "sepia",
   ]);
 
+  /* Reading font choices: value → CSS font stack */
+  const READER_FONTS = new Map([
+    ["padauk", '"Padauk", "Myanmar Text", "Pyidaungsu", serif'],
+    ["aka08", '"A ka 08", "Padauk", "Myanmar Text", serif'],
+    ["atest", '"A Test Light", "Padauk", "Myanmar Text", serif'],
+  ]);
+
   const defaultSettings = {
     theme: "eink",
-    fontSize: 19,
+    /* Mobile readers start smaller; desktop keeps the roomier default */
+    fontSize: MOBILE_QUERY.matches ? 16 : 19,
     lineHeight: 1.85,
     width: 780,
     autoScrollSpeed: AUTO_SCROLL_SPEED_DEFAULT,
     source: "all",
+    font: "padauk",
   };
 
   /* Source filter special values */
@@ -98,9 +108,7 @@
     currentId: null,
 
     /* Settings */
-    settings: sanitizeSettings(
-      readJSONWithLegacy(SETTINGS_KEY, LEGACY_SETTINGS_KEY, defaultSettings),
-    ),
+    settings: sanitizeSettings(readJSON(SETTINGS_KEY, defaultSettings)),
 
     /* Progress { [chapterId]: { scroll: number } } */
     progress: readProgress(),
@@ -178,6 +186,7 @@
     settingsPanel: q("settingsPanel"),
     toolbar: q("toolbar"),
     themeSelect: q("themeSelect"),
+    fontSelect: q("fontSelect"),
     decreaseFontSizeBtn: q("decreaseFontSizeBtn"),
     fontSizeRange: q("fontSizeRange"),
     increaseFontSizeBtn: q("increaseFontSizeBtn"),
@@ -323,6 +332,15 @@
       saveSettings();
       applyTheme();
     });
+
+    /* Reading font */
+    if (els.fontSelect) {
+      els.fontSelect.addEventListener("change", () => {
+        state.settings.font = normalizeFont(els.fontSelect.value);
+        saveSettings();
+        applyFont();
+      });
+    }
 
     /* Font size */
     const onFontSizeInput = () => setFontSize(els.fontSizeRange.value);
@@ -1994,6 +2012,7 @@
     state.settings = s;
 
     els.themeSelect.value = s.theme;
+    if (els.fontSelect) els.fontSelect.value = s.font;
     els.fontSizeRange.value = String(s.fontSize);
     els.lineHeightRange.value = String(s.lineHeight);
     els.widthRange.value = String(s.width);
@@ -2005,7 +2024,16 @@
   function applyVisualSettings() {
     applyTheme();
     applyTypography();
+    applyFont();
     applyAutoScrollSettings();
+  }
+
+  /* ─────────────────────────────────────────────────────────────
+     READING FONT
+  ───────────────────────────────────────────────────────────── */
+  function applyFont() {
+    const stack = READER_FONTS.get(state.settings.font) || READER_FONTS.get("padauk");
+    document.documentElement.style.setProperty("--reader-font", stack);
   }
 
   /* ─────────────────────────────────────────────────────────────
@@ -2134,6 +2162,10 @@
     return VALID_THEMES.has(value) ? value : defaultSettings.theme;
   }
 
+  function normalizeFont(value) {
+    return READER_FONTS.has(value) ? value : defaultSettings.font;
+  }
+
   function sanitizeSettings(raw) {
     const src = raw && typeof raw === "object" ? raw : {};
     return {
@@ -2143,6 +2175,7 @@
       width: clamp(Number(src.width), 560, 1080),
       autoScrollSpeed: normalizeAutoScrollSpeed(src.autoScrollSpeed),
       source: asNonEmpty(src.source) || FILTER_ALL,
+      font: normalizeFont(src.font),
     };
   }
 
