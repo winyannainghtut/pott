@@ -1,24 +1,37 @@
 {
   "name": "Pursuit of the Truth Reader",
   "short_name": "PotT Reader",
-  "description": "Offline-capable chapter reader for Pursuit of the Truth novel",
+  "description": "Read Pursuit of the Truth (求魔) by Er Gen in English and Burmese — offline-capable and made for phones.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#f4f4ef",
-  "theme_color": "#f4f4ef",
+  "orientation": "any",
+  "background_color": "#fbf8f1",
+  "theme_color": "#fbf8f1",
   "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
     {
       "src": "./icons/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
-    },
-    {
-      "src": "./icons/maskable.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "maskable"
     }
   ],
   "categories": [

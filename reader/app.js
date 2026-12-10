@@ -1,9 +1,11 @@
 (function () {
   "use strict";
 
-  /* ─────────────────────────────────────────────────────────────
-     CONSTANTS & CONFIGURATION
-  ───────────────────────────────────────────────────────────── */
+  /* ═════════════════════════════════════════════════════════════
+     STORAGE KEYS
+     Unchanged from the previous reader so existing progress,
+     bookmarks, settings and offline lists carry over.
+  ═════════════════════════════════════════════════════════════ */
   const repoScope = (() => {
     const first = window.location.pathname.split("/").filter(Boolean)[0];
     return first || "local";
@@ -16,21 +18,23 @@
   const OFFLINE_CHAPTERS_KEY = `novel_reader_offline_chapters_${repoScope}_v2`;
   const SW_RELOAD_KEY = `novel_reader_sw_reload_once_${repoScope}_v1`;
 
-  /* Legacy keys for migration */
   const LEGACY_LAST_KEY = "novel_reader_last_chapter_v1";
   const LEGACY_PROGRESS_KEY = "novel_reader_scroll_progress_v1";
 
-  const MOBILE_QUERY = window.matchMedia("(max-width: 979px)");
-  const FONT_SIZE_MIN = 14;
-  const FONT_SIZE_MAX = 32;
-  const FONT_SIZE_STEP = 1;
+  /* ═════════════════════════════════════════════════════════════
+     CONFIG
+  ═════════════════════════════════════════════════════════════ */
+  const FONT_SIZES = [14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28, 30, 32];
+  const LINE_HEIGHTS = [1.5, 1.7, 1.9, 2.1];
+  const WIDTH_MIN = 520;
+  const WIDTH_MAX = 1000;
+  const SPEED_MIN = 8;
+  const SPEED_MAX = 160;
+  const SPEED_STEP = 4;
+  const DONE_RATIO = 0.9;
   const SEARCH_DEBOUNCE_MS = 120;
-  const CHAPTER_LIST_BATCH_SIZE = 200;
-  const CHAPTER_LIST_SCROLL_THRESHOLD = 240;
-  const SCROLL_SHOW_THRESHOLD = 280;
-  const AUTO_SCROLL_SPEED_MIN = 8;
-  const AUTO_SCROLL_SPEED_MAX = 160;
-  const AUTO_SCROLL_SPEED_DEFAULT = 32;
+  const LIST_BLOCK = 100;
+  const SCROLL_ANCHORING = Boolean(window.CSS && CSS.supports && CSS.supports("overflow-anchor", "auto"));
   const OFFLINE_WINDOW = 100;
   const OFFLINE_SW_URL = "./sw.js";
   const OFFLINE_SHELL_URLS = [
@@ -42,6 +46,13 @@
     "./app-manifest.json",
     "./vendor/marked.min.js",
     "./vendor/purify.min.js",
+    "./icons/icon.svg",
+    "./icons/favicon.svg",
+    "./icons/maskable.svg",
+    "./icons/apple-touch-icon.png",
+    "./icons/icon-192.png",
+    "./icons/icon-512.png",
+    "./icons/maskable-512.png",
     "./fonts/padauk-400-myanmar.woff2",
     "./fonts/padauk-400-latin.woff2",
     "./fonts/padauk-400-latin-ext.woff2",
@@ -54,1010 +65,586 @@
     "./fonts/Aka10-Light.ttf",
     "./fonts/MasterpieceParabaik.ttf",
     "./fonts/ATest-Light.ttf",
-    "./icons/icon.svg",
-    "./icons/favicon.svg",
-    "./icons/maskable.svg",
     OFFLINE_SW_URL,
   ];
 
-  const VALID_THEMES = new Set([
-    "light",
-    "eink",
-    "eink-warm",
-    "eink-contrast",
-    "eink-night",
-    "dark",
-    "sepia",
-  ]);
+  const THEMES = ["system", "light", "sepia", "eink", "dark", "night"];
+  const LEGACY_THEMES = { "eink-warm": "sepia", "eink-contrast": "eink", "eink-night": "night" };
+  const THEME_BG = {
+    light: "#fbf8f1",
+    sepia: "#f4ecd8",
+    eink: "#ffffff",
+    dark: "#1b1916",
+    night: "#000000",
+  };
 
-  /* Reading font choices: value → CSS font stack */
-  const READER_FONTS = new Map([
-    ["padauk", '"Padauk", "Myanmar Text", "Pyidaungsu", serif'],
-    ["aka08", '"A ka 08", "Padauk", "Myanmar Text", serif'],
-    ["aka10", '"A ka 10 Light", "Padauk", "Myanmar Text", serif'],
-    ["parabaik", '"Masterpiece Parabaik", "Padauk", "Myanmar Text", serif'],
-    ["atest", '"A Test Light", "Padauk", "Myanmar Text", serif'],
-  ]);
+  const FILTERS = [
+    { id: "all", label: "All" },
+    { id: "reading", label: "Reading" },
+    { id: "bookmarks", label: "Bookmarked" },
+    { id: "offline", label: "Downloaded" },
+  ];
+
+  const LANG_CODES = { English: "en", Burmese: "my" };
+  const LANG_NAMES = { English: "English", Burmese: "မြန်မာ" };
+
+  /* Burmese reading fonts (self-hosted in ./fonts). The id is stored as
+     settings.font, as in the previous reader. */
+  const READER_FONTS = [
+    { id: "padauk", label: "Padauk", stack: '"Padauk", "Myanmar Text", "Pyidaungsu", serif' },
+    { id: "aka08", label: "A Ka 08", stack: '"A ka 08", "Padauk", "Myanmar Text", serif' },
+    { id: "aka10", label: "A Ka 10 Light", stack: '"A ka 10 Light", "Padauk", "Myanmar Text", serif' },
+    { id: "parabaik", label: "Masterpiece Parabaik", stack: '"Masterpiece Parabaik", "Padauk", "Myanmar Text", serif' },
+    { id: "atest", label: "A Test Light", stack: '"A Test Light", "Padauk", "Myanmar Text", serif' },
+  ];
+
+  /* Phones start smaller; wide screens keep the roomier size (as before). */
+  const MQ_MOBILE = window.matchMedia("(max-width: 979px)");
 
   const defaultSettings = {
-    theme: "eink",
-    /* Mobile readers start smaller; desktop keeps the roomier default */
-    fontSize: MOBILE_QUERY.matches ? 16 : 19,
-    lineHeight: 1.85,
-    width: 780,
-    autoScrollSpeed: AUTO_SCROLL_SPEED_DEFAULT,
-    source: "all",
+    theme: "system",
+    fontSize: MQ_MOBILE.matches ? 16 : 19,
+    lineHeight: 1.7,
+    width: 680,
+    autoScrollSpeed: 32,
+    fontFamily: "serif",
     font: "padauk",
+    justify: false,
+    language: "",
+    filter: "all",
   };
 
-  /* Source filter special values */
-  const FILTER_ALL = "all";
-  const FILTER_BOOKMARK = "__bookmarks__";
-  const FILTER_OFFLINE = "__offline__";
+  const MQ_AUTOHIDE = window.matchMedia("(max-width: 899px), (pointer: coarse)");
+  const MQ_DARK = window.matchMedia("(prefers-color-scheme: dark)");
+  const MQ_REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  /* ─────────────────────────────────────────────────────────────
+  /* ═════════════════════════════════════════════════════════════
      STATE
-  ───────────────────────────────────────────────────────────── */
+  ═════════════════════════════════════════════════════════════ */
   const state = {
-    /* Library */
     entries: [],
-    entriesById: new Map(),
-    entriesBySource: new Map(),
-    filteredEntries: [],
-    chapterButtonById: new Map(),
-    activeChapterButtonId: null,
-    chapterRenderLimit: 0,
-    chapterRenderKey: "",
+    byId: new Map(),
+    bySource: new Map(),
+    sources: [],
     currentId: null,
+    libraryLanguage: "",
 
-    /* Settings */
-    settings: sanitizeSettings(readJSON(SETTINGS_KEY, defaultSettings)),
-
-    /* Progress { [chapterId]: { scroll: number } } */
+    settings: loadSettings(),
     progress: readProgress(),
+    bookmarks: loadIdSet(BOOKMARKS_KEY),
+    offlineChapters: loadIdSet(OFFLINE_CHAPTERS_KEY),
 
-    /* Bookmarks: Set<chapterId> */
-    bookmarks: loadBookmarks(),
-
-    /* Offline chapters: Set<chapterId> */
-    offlineChapters: loadOfflineChapters(),
-
-    /* UI state */
-    isLoadingChapter: false,
-    settingsOpen: false,
-    sidebarReturnFocusEl: null,
+    loading: false,
+    positionReady: false,
+    userScrolled: false,
     chromeVisible: true,
-    readProgress: 0,
-    lastContentScrollTop: 0,
-    scrollToTopVisible: false,
-    scrollButtonRaf: null,
-    pendingScrollTop: 0,
-    autoScrollActive: false,
-    autoScrollRaf: null,
-    autoScrollLastTs: 0,
-    autoScrollTop: 0,
-    autoScrollFallbackTop: 0,
-    autoScrollProgrammatic: false,
+    lastY: 0,
+    scrollAcc: 0,
+    ignoreChromeScrollUntil: 0,
+    scrollRaf: null,
+    lastPct: -1,
+    scrubbing: false,
+    lastWidth: window.innerWidth,
 
-    /* Timers */
+    auto: { active: false, raf: null, lastTs: 0, top: 0, wakeLock: null, wakeLockPending: false },
+
     saveTimer: null,
-    searchRenderTimer: null,
+    searchTimer: null,
+    listToken: 0,
+    toastTimer: null,
+    requestSeq: 0,
+    fetchController: null,
 
-    /* Fetch */
-    requestSequence: 0,
-    activeFetchController: null,
+    swipe: null,
+    ignoreTapUntil: 0,
+    returnFocus: new Map(),
+    sheetGen: new Map() /* bumps on every open, so stale close timers do nothing */,
 
-    /* Gestures */
-    pressState: null,
-    pageSwipeState: null,
-    ignoreNextChapterClickUntil: 0,
-    ignoreNextReaderTapUntil: 0,
-
-    /* Detail sheet */
-    detailChapterId: null,
-
-    /* Offline download */
-    offlineSupported: false,
-    offlineCaching: false,
-    offlineReady: false,
-    offlineCachedCount: 0,
-    offlineCachedChapterCount: 0,
-    offlineTotalCount: 0,
-    offlineTargetCount: 0,
-    offlineTargetIds: [],
-    offlineError: "",
-    swRegistration: null,
+    offline: {
+      supported: false,
+      caching: false,
+      ready: false,
+      done: 0,
+      total: 0,
+      targetIds: [],
+      targetCount: 0,
+      error: "",
+      reg: null,
+    },
+    deferredInstall: null,
   };
 
-  /* ─────────────────────────────────────────────────────────────
-     ELEMENT REFS
-  ───────────────────────────────────────────────────────────── */
+  /* ═════════════════════════════════════════════════════════════
+     ELEMENTS
+  ═════════════════════════════════════════════════════════════ */
+  const $ = (id) => document.getElementById(id);
   const els = {
-    appShell: q("appShell"),
-    sidebar: q("sidebar"),
-    closeSidebarBtn: q("closeSidebarBtn"),
-    openSidebarBtn: q("openSidebarBtn"),
-    sidebarScrim: q("sidebarScrim"),
-    scrollToTopBtn: q("scrollToTopBtn"),
-    chapterList: q("chapterList"),
-    sourceFilter: q("sourceFilter"),
-    libraryMeta: q("libraryMeta"),
-    searchInput: q("searchInput"),
-    prevBtn: q("prevBtn"),
-    nextBtn: q("nextBtn"),
-    toggleSettingsBtn: q("toggleSettingsBtn"),
-    settingsPanel: q("settingsPanel"),
-    toolbar: q("toolbar"),
-    themeSelect: q("themeSelect"),
-    fontSelect: q("fontSelect"),
-    decreaseFontSizeBtn: q("decreaseFontSizeBtn"),
-    fontSizeRange: q("fontSizeRange"),
-    increaseFontSizeBtn: q("increaseFontSizeBtn"),
-    fontSizeValue: q("fontSizeValue"),
-    lineHeightRange: q("lineHeightRange"),
-    lineHeightValue: q("lineHeightValue"),
-    widthRange: q("widthRange"),
-    widthValue: q("widthValue"),
-    autoScrollSpeedRange: q("autoScrollSpeedRange"),
-    autoScrollSpeedValue: q("autoScrollSpeedValue"),
-    autoScrollToolbarBtn: q("autoScrollToolbarBtn"),
-    autoScrollToggleBtn: q("autoScrollToggleBtn"),
-    autoScrollControl: q("autoScrollControl"),
-    autoScrollLabel: q("autoScrollLabel"),
-    autoScrollSpeedPill: q("autoScrollSpeedPill"),
-    offlineCacheBtn: q("offlineCacheBtn"),
-    offlineStatus: q("offlineStatus"),
-    chapterTitle: q("chapterTitle"),
-    chapterInfo: q("chapterInfo"),
-    chapterMetaBadges: q("chapterMetaBadges"),
-    content: q("content"),
-    contentStage: q("contentStage"),
-    readerPanel: q("readerPanel"),
-    ambientGlow: q("ambientGlow"),
-    readProgressFill: q("readProgressFill"),
-    bottomNav: q("bottomNav"),
-    navLibraryBtn: q("navLibraryBtn"),
-    navPrevBtn: q("navPrevBtn"),
-    navNextBtn: q("navNextBtn"),
-    navBookmarkBtn: q("navBookmarkBtn"),
-    navSettingsBtn: q("navSettingsBtn"),
-    readerViewport: q("readerViewport"),
-    bookDetailSheet: q("bookDetailSheet"),
-    bookDetailTitle: q("bookDetailTitle"),
-    bookDetailPath: q("bookDetailPath"),
-    bookDetailSource: q("bookDetailSource"),
-    bookDetailExcerpt: q("bookDetailExcerpt"),
-    openFromDetailBtn: q("openFromDetailBtn"),
-    detailBookmarkBtn: q("detailBookmarkBtn"),
-    closeBookDetailBtn: q("closeBookDetailBtn"),
-    bookmarkBtn: q("bookmarkBtn"),
-    statCompletedNum: q("statCompletedNum"),
-    statInProgressNum: q("statInProgressNum"),
-    statTotalNum: q("statTotalNum"),
-    dlToast: q("dlToast"),
-    dlToastLabel: q("dlToastLabel"),
-    dlToastBar: q("dlToastBar"),
-    dlToastDetail: q("dlToastDetail"),
-    dlToastClose: q("dlToastClose"),
-    themeColorMeta: document.getElementById("themeColorMeta"),
+    topbar: $("topbar"),
+    openLibraryBtn: $("openLibraryBtn"),
+    topbarEyebrow: $("topbarEyebrow"),
+    topbarName: $("topbarName"),
+    bookmarkBtn: $("bookmarkBtn"),
+    openSettingsBtn: $("openSettingsBtn"),
+    progressLineFill: $("progressLineFill"),
+
+    reader: $("reader"),
+    chapter: $("chapter"),
+    chapterEyebrow: $("chapterEyebrow"),
+    chapterTitle: $("chapterTitle"),
+    chapterSub: $("chapterSub"),
+    chapterBody: $("chapterBody"),
+    chapterEnd: $("chapterEnd"),
+
+    bottombar: $("bottombar"),
+    prevBtn: $("prevBtn"),
+    nextBtn: $("nextBtn"),
+    scrubber: $("scrubber"),
+    chapterPercent: $("chapterPercent"),
+    chapterPosition: $("chapterPosition"),
+    autoScrollBtn: $("autoScrollBtn"),
+
+    autoScrollPill: $("autoScrollPill"),
+    autoSlowerBtn: $("autoSlowerBtn"),
+    autoPauseBtn: $("autoPauseBtn"),
+    autoFasterBtn: $("autoFasterBtn"),
+    autoSpeedPill: $("autoSpeedPill"),
+
+    libraryDialog: $("libraryDialog"),
+    closeLibraryBtn: $("closeLibraryBtn"),
+    statRead: $("statRead"),
+    statTotal: $("statTotal"),
+    statReading: $("statReading"),
+    statBar: $("statBar"),
+    libraryLanguage: $("libraryLanguage"),
+    searchInput: $("searchInput"),
+    filterChips: $("filterChips"),
+    libraryScroll: $("libraryScroll"),
+    chapterList: $("chapterList"),
+
+    settingsDialog: $("settingsDialog"),
+    closeSettingsBtn: $("closeSettingsBtn"),
+    themeSwatches: $("themeSwatches"),
+    fontSmallerBtn: $("fontSmallerBtn"),
+    fontLargerBtn: $("fontLargerBtn"),
+    fontSizeValue: $("fontSizeValue"),
+    justifyToggle: $("justifyToggle"),
+    typefaceSetting: $("typefaceSetting"),
+    myFontSetting: $("myFontSetting"),
+    myFontTiles: $("myFontTiles"),
+    widthRange: $("widthRange"),
+    widthValue: $("widthValue"),
+    languageSetting: $("languageSetting"),
+    chapterLanguage: $("chapterLanguage"),
+    speedDownBtn: $("speedDownBtn"),
+    speedUpBtn: $("speedUpBtn"),
+    speedValue: $("speedValue"),
+    offlineStatus: $("offlineStatus"),
+    offlineBtn: $("offlineBtn"),
+    offlineBtnLabel: $("offlineBtnLabel"),
+    installCard: $("installCard"),
+    installNote: $("installNote"),
+    installBtn: $("installBtn"),
+
+    toast: $("toast"),
+    toastLabel: $("toastLabel"),
+    toastClose: $("toastClose"),
+    toastBarWrap: $("toastBarWrap"),
+    toastBar: $("toastBar"),
+    toastDetail: $("toastDetail"),
+
+    themeColorMeta: $("themeColorMeta"),
   };
 
-  function q(id) {
-    return document.getElementById(id);
-  }
-
-  /* ─────────────────────────────────────────────────────────────
+  /* ═════════════════════════════════════════════════════════════
      INIT
-  ───────────────────────────────────────────────────────────── */
+  ═════════════════════════════════════════════════════════════ */
   init();
 
-  async function init() {
+  function init() {
+    if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+    renderMyFontTiles();
     bindEvents();
     initOfflineMode();
-    hydrateSettingsControls();
-    applyVisualSettings();
-    setSettingsOpen(false);
-    syncResponsiveState();
-    applyProgressBar(0);
-    state.lastContentScrollTop = 0;
-    await loadManifest();
+    applyTheme();
+    applyTypography();
+    syncSettingsUI();
+    updateAutoScrollUI();
+    updateInstallUI();
+    loadManifest();
   }
 
-  /* ─────────────────────────────────────────────────────────────
-     EVENT BINDING
-  ───────────────────────────────────────────────────────────── */
+  /* ═════════════════════════════════════════════════════════════
+     EVENTS
+  ═════════════════════════════════════════════════════════════ */
   function bindEvents() {
-    /* Search */
-    els.searchInput.addEventListener("input", scheduleChapterListRender);
+    /* Bars */
+    els.openLibraryBtn.addEventListener("click", openLibrary);
+    els.openSettingsBtn.addEventListener("click", () => openSheet(els.settingsDialog));
+    els.bookmarkBtn.addEventListener("click", () => toggleBookmark(state.currentId));
+    els.prevBtn.addEventListener("click", () => goSibling(-1));
+    els.nextBtn.addEventListener("click", () => goSibling(1));
+    els.autoScrollBtn.addEventListener("click", () => toggleAutoScroll());
 
-    /* Chapter list */
-    els.chapterList.addEventListener("click", handleChapterListClick);
-    els.chapterList.addEventListener(
-      "pointerdown",
-      handleChapterListPointerStart,
-    );
-    els.chapterList.addEventListener(
-      "pointermove",
-      handleChapterListPointerMove,
-    );
-    els.chapterList.addEventListener("pointerup", handleChapterListPointerEnd);
-    els.chapterList.addEventListener(
-      "pointercancel",
-      handleChapterListPointerEnd,
-    );
-    els.chapterList.addEventListener(
-      "pointerleave",
-      handleChapterListPointerEnd,
-    );
-    els.chapterList.addEventListener("scroll", handleChapterListScroll, {
-      passive: true,
+    /* Scrubber */
+    els.scrubber.addEventListener("input", onScrub);
+    els.scrubber.addEventListener("pointerdown", () => {
+      state.scrubbing = true;
+      stopAutoScroll();
     });
+    const endScrub = () => {
+      state.scrubbing = false;
+    };
+    els.scrubber.addEventListener("pointerup", endScrub);
+    els.scrubber.addEventListener("pointercancel", endScrub);
+    els.scrubber.addEventListener("change", endScrub);
 
-    /* Navigation */
-    els.prevBtn.addEventListener("click", () => moveToSibling(-1));
-    els.nextBtn.addEventListener("click", () => moveToSibling(1));
-    
-    if (els.navLibraryBtn) els.navLibraryBtn.addEventListener("click", () => setSidebarOpen(true));
-    if (els.navPrevBtn) els.navPrevBtn.addEventListener("click", () => moveToSibling(-1));
-    if (els.navNextBtn) els.navNextBtn.addEventListener("click", () => moveToSibling(1));
-
-    /* Sidebar */
-    els.openSidebarBtn.addEventListener("click", () => setSidebarOpen(true));
-    els.closeSidebarBtn.addEventListener("click", () => setSidebarOpen(false));
-    els.sidebarScrim.addEventListener("click", () => setSidebarOpen(false));
-
-    /* Settings panel toggle */
-    els.toggleSettingsBtn.addEventListener("click", () =>
-      setSettingsOpen(!state.settingsOpen),
-    );
-    if (els.navSettingsBtn) els.navSettingsBtn.addEventListener("click", () =>
-      setSettingsOpen(!state.settingsOpen),
-    );
-
-    /* Click outside settings to close */
-    document.addEventListener("click", (e) => {
-      if (!state.settingsOpen) return;
-      if (els.toolbar && els.toolbar.contains(e.target)) return;
-      if (els.bottomNav && els.bottomNav.contains(e.target)) return;
-      setSettingsOpen(false);
+    /* Auto-scroll pill */
+    els.autoPauseBtn.addEventListener("click", () => {
+      stopAutoScroll();
+      setChromeVisible(true);
     });
+    els.autoSlowerBtn.addEventListener("click", () => changeSpeed(-1));
+    els.autoFasterBtn.addEventListener("click", () => changeSpeed(1));
 
-    if (els.settingsPanel) {
-      els.settingsPanel.addEventListener("pointerdown", (e) =>
-        e.stopPropagation(),
-      );
-      els.settingsPanel.addEventListener("click", (e) => e.stopPropagation());
+    /* Sheets */
+    for (const dlg of [els.libraryDialog, els.settingsDialog]) {
+      dlg.addEventListener("cancel", (e) => {
+        e.preventDefault();
+        closeSheet(dlg);
+      });
+      /* Chrome may close natively (repeated Esc / Android back make "cancel"
+         non-cancelable), so reset animation state on every close. */
+      dlg.addEventListener("close", () => {
+        dlg.classList.remove("is-open", "is-closing");
+        const panel = dlg.querySelector(".sheet-panel");
+        if (panel) {
+          panel.style.removeProperty("transform");
+          panel.style.removeProperty("transition");
+        }
+        state.returnFocus.delete(dlg);
+      });
+      dlg.addEventListener("click", (e) => {
+        if (e.target === dlg) closeSheet(dlg);
+      });
+      bindSheetDrag(dlg);
     }
+    els.closeLibraryBtn.addEventListener("click", () => closeSheet(els.libraryDialog));
+    els.closeSettingsBtn.addEventListener("click", () => closeSheet(els.settingsDialog));
 
-    /* Theme */
-    els.themeSelect.addEventListener("change", () => {
-      state.settings.theme = normalizeTheme(els.themeSelect.value);
+    /* Library */
+    els.searchInput.addEventListener("input", () => {
+      clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(renderChapterList, SEARCH_DEBOUNCE_MS);
+    });
+    els.searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        renderChapterList();
+        els.searchInput.blur(); /* dismiss the on-screen keyboard */
+      }
+    });
+    els.chapterList.addEventListener("click", (e) => {
+      const btn = e.target instanceof Element ? e.target.closest("button[data-id]") : null;
+      if (!btn) return;
+      const id = btn.dataset.id;
+      closeSheet(els.libraryDialog);
+      if (id !== state.currentId) openChapter(id);
+    });
+    els.libraryLanguage.addEventListener("change", (e) => {
+      if (!(e.target instanceof HTMLInputElement)) return;
+      state.libraryLanguage = e.target.value;
+      renderLibrary({ scrollToCurrent: true });
+    });
+
+    /* Settings */
+    els.themeSwatches.addEventListener("change", (e) => {
+      if (!(e.target instanceof HTMLInputElement)) return;
+      state.settings.theme = normalizeTheme(e.target.value);
       saveSettings();
       applyTheme();
     });
-
-    /* Reading font */
-    if (els.fontSelect) {
-      els.fontSelect.addEventListener("change", () => {
-        state.settings.font = normalizeFont(els.fontSelect.value);
-        saveSettings();
-        applyFont();
-      });
-    }
-
-    /* Font size */
-    const onFontSizeInput = () => setFontSize(els.fontSizeRange.value);
-    els.fontSizeRange.addEventListener("input", onFontSizeInput);
-    els.fontSizeRange.addEventListener("change", onFontSizeInput);
-
-    on(els.decreaseFontSizeBtn, "click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setFontSize(Number(state.settings.fontSize) - FONT_SIZE_STEP);
+    els.fontSmallerBtn.addEventListener("click", () => stepFontSize(-1));
+    els.fontLargerBtn.addEventListener("click", () => stepFontSize(1));
+    document.querySelectorAll('input[name="fontFamily"]').forEach((input) =>
+      input.addEventListener("change", () => {
+        updateTypography({ fontFamily: input.value === "sans" ? "sans" : "serif" });
+      }),
+    );
+    els.myFontTiles.addEventListener("change", (e) => {
+      if (!(e.target instanceof HTMLInputElement)) return;
+      updateTypography({ font: e.target.value });
     });
-    on(els.increaseFontSizeBtn, "click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setFontSize(Number(state.settings.fontSize) + FONT_SIZE_STEP);
-    });
-
-    /* Line height & width */
-    els.lineHeightRange.addEventListener("input", () => {
-      state.settings.lineHeight = clamp(
-        Number(els.lineHeightRange.value),
-        1.35,
-        2.2,
-      );
-      applyTypography();
-      saveSettings();
+    document.querySelectorAll('input[name="lineHeight"]').forEach((input) =>
+      input.addEventListener("change", () => {
+        updateTypography({ lineHeight: Number(input.value) });
+      }),
+    );
+    els.justifyToggle.addEventListener("change", () => {
+      updateTypography({ justify: els.justifyToggle.checked });
     });
     els.widthRange.addEventListener("input", () => {
-      // Width control is hidden on mobile — skip update to avoid wasted work
-      if (MOBILE_QUERY.matches) return;
-      state.settings.width = clamp(Number(els.widthRange.value), 560, 1080);
-      applyTypography();
-      saveSettings();
+      updateTypography({ width: Number(els.widthRange.value) });
     });
-
-    const onAutoScrollSpeedInput = () => {
-      state.settings.autoScrollSpeed = normalizeAutoScrollSpeed(
-        els.autoScrollSpeedRange.value,
-      );
-      applyAutoScrollSettings();
-      saveSettings();
-    };
-    on(els.autoScrollSpeedRange, "input", onAutoScrollSpeedInput);
-    on(els.autoScrollSpeedRange, "change", onAutoScrollSpeedInput);
-    on(els.autoScrollToolbarBtn, "click", () => toggleAutoScroll());
-    on(els.autoScrollToggleBtn, "click", () => toggleAutoScroll());
-
-    /* Offline cache */
-    on(els.offlineCacheBtn, "click", () => startOfflineDownload());
-
-    /* Scroll to top */
-    on(els.scrollToTopBtn, "click", scrollToTop);
-
-    /* Bookmarks */
-    on(els.bookmarkBtn, "click", () => toggleBookmarkForCurrent());
-    on(els.navBookmarkBtn, "click", () => toggleBookmarkForCurrent());
-
-    /* Detail sheet */
-    on(els.openFromDetailBtn, "click", () => {
-      const id = state.detailChapterId;
-      if (!id) return;
-      closeBookDetailSheet();
-      openChapter(id, { closeSidebarOnMobile: true });
+    els.chapterLanguage.addEventListener("change", (e) => {
+      if (!(e.target instanceof HTMLInputElement)) return;
+      switchLanguage(e.target.value);
     });
-    on(els.detailBookmarkBtn, "click", () => {
-      const id = state.detailChapterId;
-      if (!id) return;
-      toggleBookmark(id);
-      updateDetailBookmarkBtn(id);
-    });
-    on(els.closeBookDetailBtn, "click", closeBookDetailSheet);
-    if (els.bookDetailSheet) {
-      els.bookDetailSheet.addEventListener("click", (e) => {
-        if (e.target === els.bookDetailSheet) closeBookDetailSheet();
-      });
-    }
+    els.speedDownBtn.addEventListener("click", () => changeSpeed(-1));
+    els.speedUpBtn.addEventListener("click", () => changeSpeed(1));
+    els.offlineBtn.addEventListener("click", startOfflineDownload);
+    els.installBtn.addEventListener("click", promptInstall);
+    els.toastClose.addEventListener("click", hideToast);
 
-    /* Download toast close */
-    on(els.dlToastClose, "click", () => hideToast());
+    /* Chapter body links + end card */
+    els.chapterBody.addEventListener("click", handleContentLinkClick);
+    els.chapterEnd.addEventListener("click", handleEndCardClick);
 
-    /* Keyboard */
-    document.addEventListener("keydown", handleGlobalKeydown);
+    /* Reading surface: tap toggles bars, swipe changes chapter */
+    els.reader.addEventListener("click", handleReaderTap);
+    bindSwipeNavigation();
 
     /* Scroll */
-    els.contentStage.addEventListener("scroll", handleReaderScroll, {
-      passive: true,
-    });
-    els.contentStage.addEventListener("wheel", stopAutoScrollForUserInput, {
-      passive: true,
-    });
-    els.contentStage.addEventListener("touchstart", stopAutoScrollForUserInput, {
-      passive: true,
-    });
-    els.contentStage.addEventListener("pointerdown", stopAutoScrollForUserInput, {
-      passive: true,
-    });
-    window.addEventListener("scroll", handleWindowScroll, { passive: true });
-
-    /* Content link clicks */
-    els.content.addEventListener("click", handleContentLinkClick);
-
-    /* Reader surface tap (immersive toggle) */
-    if (els.readerViewport) {
-      els.readerViewport.addEventListener("click", handleReaderSurfaceTap);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onResize, { passive: true });
+    for (const type of ["touchstart", "wheel", "keydown"]) {
+      window.addEventListener(type, onUserInput, { passive: true, capture: true });
     }
+    els.reader.addEventListener("mousedown", () => {
+      if (state.auto.active) stopAutoScroll();
+    });
 
-    /* Online/offline */
-    window.addEventListener("online", () => updateOfflineUI());
-    window.addEventListener("offline", () => updateOfflineUI());
+    /* Keyboard */
+    document.addEventListener("keydown", handleKeydown);
 
-    /* Save on unload */
-    window.addEventListener("beforeunload", () => {
-      persistCurrentProgress();
+    /* Persist reliably on iOS (beforeunload often never fires there) */
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        persistProgressNow();
+        flushProgressSave();
+      } else if (state.auto.active) {
+        requestWakeLock();
+      }
+    });
+    window.addEventListener("pagehide", () => {
+      persistProgressNow();
       flushProgressSave();
     });
 
-    /* Responsive */
-    addMediaQueryListener(MOBILE_QUERY, syncResponsiveState);
+    /* Deep links */
+    window.addEventListener("hashchange", () => {
+      const id = idFromHash();
+      if (id && id !== state.currentId) openChapter(id);
+    });
 
-    /* Gestures */
-    bindReaderGestures();
-    bindRippleOnButtons();
+    /* Theme & connectivity */
+    addMediaListener(MQ_DARK, () => {
+      if (state.settings.theme === "system") applyTheme();
+    });
+    addMediaListener(MQ_AUTOHIDE, () => setChromeVisible(true));
+    window.addEventListener("online", updateOfflineUI);
+    window.addEventListener("offline", updateOfflineUI);
+
+    /* Install */
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      state.deferredInstall = e;
+      updateInstallUI();
+    });
+    window.addEventListener("appinstalled", () => {
+      state.deferredInstall = null;
+      updateInstallUI();
+    });
   }
 
-  function on(el, event, handler) {
-    if (el) el.addEventListener(event, handler);
+  function onUserInput(e) {
+    state.userScrolled = true;
+    if (!state.auto.active) return;
+    if (e.type === "keydown") {
+      const keys = [" ", "PageDown", "PageUp", "Home", "End", "ArrowUp", "ArrowDown"];
+      if (!keys.includes(e.key)) return;
+    }
+    if (e.target instanceof Element && e.target.closest("#autoScrollPill")) return;
+    stopAutoScroll();
   }
 
-  function focusElement(el) {
-    if (!el || typeof el.focus !== "function") return;
-    try {
-      el.focus({ preventScroll: true });
-    } catch (_) {
-      el.focus();
-    }
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     KEYBOARD
-  ───────────────────────────────────────────────────────────── */
-  function handleGlobalKeydown(e) {
-    if (
-      state.autoScrollActive &&
-      [" ", "PageDown", "PageUp", "Home", "End", "ArrowUp", "ArrowDown"].includes(
-        e.key,
-      )
-    ) {
-      stopAutoScroll();
-    }
-
-    if (e.key === "Escape") {
-      if (isBookDetailOpen()) {
-        closeBookDetailSheet();
-        return;
-      }
-      if (isSidebarOpen()) {
-        setSidebarOpen(false);
-        return;
-      }
-      if (state.settingsOpen) {
-        setSettingsOpen(false);
-        return;
-      }
-    }
-
+  function handleKeydown(e) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (isSheetOpen()) return;
     if (isTypingTarget(e.target)) return;
 
-    if (e.key === "ArrowLeft") moveToSibling(-1);
-    if (e.key === "ArrowRight") moveToSibling(1);
-    if (e.key === "b" || e.key === "B") toggleBookmarkForCurrent();
+    if (e.key === "ArrowLeft") goSibling(-1);
+    else if (e.key === "ArrowRight") goSibling(1);
+    else if (e.key === "b" || e.key === "B") toggleBookmark(state.currentId);
+    else if (e.key === "/") {
+      e.preventDefault();
+      openLibrary({ focusSearch: true });
+    }
   }
 
   function isTypingTarget(target) {
-    if (!target || !(target instanceof Element)) return false;
-    return Boolean(
-      target.closest("input, textarea, select, [contenteditable='true']"),
-    );
+    return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
   }
 
-  /* ─────────────────────────────────────────────────────────────
-     SIDEBAR
-  ───────────────────────────────────────────────────────────── */
-  function setSidebarOpen(open) {
-    const shouldOpen = Boolean(open);
-    const wasOpen = isSidebarOpen();
-    if (shouldOpen && !wasOpen && document.activeElement instanceof HTMLElement) {
-      state.sidebarReturnFocusEl = document.activeElement;
-    }
-    els.appShell.classList.toggle("sidebar-visible", shouldOpen);
-    if (els.sidebar) {
-      els.sidebar.toggleAttribute("inert", !shouldOpen);
-      els.sidebar.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
-    }
-    if (shouldOpen) {
-      setChromeVisible(true);
-      requestAnimationFrame(() => focusElement(els.closeSidebarBtn));
-    } else if (wasOpen && state.sidebarReturnFocusEl) {
-      const returnTarget = state.sidebarReturnFocusEl;
-      state.sidebarReturnFocusEl = null;
-      requestAnimationFrame(() => focusElement(returnTarget));
-    }
-  }
-
-  function isSidebarOpen() {
-    return els.appShell.classList.contains("sidebar-visible");
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     SETTINGS PANEL
-  ───────────────────────────────────────────────────────────── */
-  function setSettingsOpen(open) {
-    const wasOpen = state.settingsOpen;
-    state.settingsOpen = Boolean(open);
-    if (state.settingsOpen) {
-      setChromeVisible(true);
-      updateStats();
-    }
-    if (els.settingsPanel) els.settingsPanel.hidden = !state.settingsOpen;
-    if (els.appShell) {
-      els.appShell.classList.toggle("settings-open", state.settingsOpen);
-    }
-
-    const expanded = state.settingsOpen ? "true" : "false";
-    const label = state.settingsOpen ? "Close settings" : "Open settings";
-    setAriaExpanded(els.toggleSettingsBtn, expanded, label);
-
-    /* Sync mobile nav settings button active state */
-    if (els.navSettingsBtn) {
-      els.navSettingsBtn.classList.toggle("nav-active", state.settingsOpen);
-      setAriaExpanded(els.navSettingsBtn, expanded, label);
-    }
-    if (state.settingsOpen && !wasOpen) {
-      requestAnimationFrame(() => focusElement(els.themeSelect));
-    }
-  }
-
-  function setAriaExpanded(el, value, label) {
-    if (!el) return;
-    el.setAttribute("aria-expanded", value);
-    el.setAttribute("aria-label", label);
-    el.title = label;
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     CHROME VISIBILITY (immersive mode)
-  ───────────────────────────────────────────────────────────── */
-  function setChromeVisible(visible) {
-    const next = Boolean(visible);
-    state.chromeVisible = next;
-    if (els.appShell) {
-      els.appShell.classList.toggle("reader-chrome-hidden", !next);
-    }
-    if (!next && state.settingsOpen) setSettingsOpen(false);
-  }
-
-  function handleReaderSurfaceTap(e) {
-    if (Date.now() < state.ignoreNextReaderTapUntil) return;
-    if (!(e.target instanceof Element)) return;
-    if (isBookDetailOpen()) return;
-    if (
-      e.target.closest(
-        "a, button, input, textarea, select, label, summary, [role='button']",
-      )
-    )
-      return;
-    const selection = window.getSelection
-      ? String(window.getSelection() || "").trim()
-      : "";
-    if (selection) return;
-    setChromeVisible(!state.chromeVisible);
-  }
-
-  function syncResponsiveState() {
-    state.lastContentScrollTop = Math.max(
-      0,
-      els.contentStage ? els.contentStage.scrollTop : 0,
-    );
-    /* Always show chrome on first load; mobile auto-hide kicks in only after scrolling */
-    if (!isSidebarOpen() && !state.settingsOpen && !isBookDetailOpen()) {
-      setChromeVisible(true);
-    }
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     OFFLINE / SERVICE WORKER
-  ───────────────────────────────────────────────────────────── */
-  function initOfflineMode() {
-    state.offlineSupported = supportsOfflineMode();
-    updateOfflineUI();
-    if (!state.offlineSupported) return;
-
-    clearOneTimeServiceWorkerReloadFlag();
-    bindServiceWorkerAutoRefresh();
-
-    navigator.serviceWorker.addEventListener(
-      "message",
-      handleServiceWorkerMessage,
-    );
-    navigator.serviceWorker
-      .register(OFFLINE_SW_URL, { updateViaCache: "none" })
-      .then((reg) => {
-        state.swRegistration = reg;
-        ensureLatestServiceWorker(reg);
-        updateOfflineUI();
-      })
-      .catch((err) => {
-        state.offlineError = String(err && err.message ? err.message : err);
-        updateOfflineUI();
-      });
-  }
-
-  function supportsOfflineMode() {
-    if (!("serviceWorker" in navigator)) return false;
-    if (window.isSecureContext) return true;
-    const host = window.location.hostname;
-    return host === "localhost" || host === "127.0.0.1";
-  }
-
-  function ensureLatestServiceWorker(reg) {
-    if (!reg) return;
-
-    tryActivateWaitingServiceWorker(reg);
-    reg.update().catch(() => { });
-
-    reg.addEventListener("updatefound", () => {
-      const installing = reg.installing;
-      if (!installing) return;
-      installing.addEventListener("statechange", () => {
-        if (installing.state === "installed") {
-          tryActivateWaitingServiceWorker(reg);
-        }
-      });
-    });
-  }
-
-  function tryActivateWaitingServiceWorker(reg) {
-    const waiting = reg && reg.waiting;
-    if (!waiting) return;
-    waiting.postMessage({ type: "SKIP_WAITING" });
-  }
-
-  function bindServiceWorkerAutoRefresh() {
-    if (!navigator.serviceWorker) return;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (hasOneTimeServiceWorkerReloadFlag()) return;
-      setOneTimeServiceWorkerReloadFlag();
-      window.location.reload();
-    });
-  }
-
-  function hasOneTimeServiceWorkerReloadFlag() {
-    try {
-      return sessionStorage.getItem(SW_RELOAD_KEY) === "1";
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function setOneTimeServiceWorkerReloadFlag() {
-    try {
-      sessionStorage.setItem(SW_RELOAD_KEY, "1");
-    } catch (_) { }
-  }
-
-  function clearOneTimeServiceWorkerReloadFlag() {
-    try {
-      sessionStorage.removeItem(SW_RELOAD_KEY);
-    } catch (_) { }
-  }
-
-  async function startOfflineDownload() {
-    if (!state.offlineSupported || state.offlineCaching) return;
-
-    const payload = buildOfflineDownloadList();
-    if (!payload.urls.length || payload.chapterCount <= 0) {
-      state.offlineError = "No chapters indexed yet.";
-      updateOfflineUI();
-      return;
-    }
-
-    state.offlineCaching = true;
-    state.offlineReady = false;
-    state.offlineError = "";
-    state.offlineCachedCount = 0;
-    state.offlineCachedChapterCount = 0;
-    state.offlineTotalCount = payload.urls.length;
-    state.offlineTargetIds = payload.targetIds;
-    state.offlineTargetCount = payload.chapterCount;
-
-    showToast(`Downloading ${payload.chapterCount} episodes…`, 0);
-    updateOfflineUI();
-
-    try {
-      await postMessageToSW({ type: "CACHE_URLS", urls: payload.urls });
-    } catch (err) {
-      state.offlineCaching = false;
-      state.offlineError = String(err && err.message ? err.message : err);
-      updateOfflineUI();
-      hideToast();
-    }
-  }
-
-  function buildOfflineDownloadList() {
-    const urls = new Set(OFFLINE_SHELL_URLS);
-    const targets = getOfflineTargetEntries();
-    for (const entry of targets) {
-      if (entry && entry.path) urls.add(toReaderPath(entry.path));
-    }
-    return {
-      urls: [...urls],
-      chapterCount: targets.length,
-      targetIds: targets.map((entry) => entry.id),
-    };
-  }
-
-  function getOfflineTargetEntries() {
-    if (!state.entries.length) return [];
-    let start = 0;
-    if (state.currentId) {
-      const idx = state.entries.findIndex((e) => e.id === state.currentId);
-      if (idx >= 0) start = idx;
-    }
-    return state.entries.slice(start, start + OFFLINE_WINDOW);
-  }
-
-  async function postMessageToSW(payload) {
-    if (!state.offlineSupported) throw new Error("Offline mode not supported.");
-    const reg = state.swRegistration || (await navigator.serviceWorker.ready);
-    state.swRegistration = reg;
-    const target = reg.active || reg.waiting || reg.installing;
-    if (!target)
-      throw new Error("Service worker not ready. Reload and try again.");
-    target.postMessage(payload);
-  }
-
-  function handleServiceWorkerMessage(e) {
-    const data = e && e.data && typeof e.data === "object" ? e.data : null;
-    if (!data || typeof data.type !== "string") return;
-
-    if (data.type === "OFFLINE_PROGRESS") {
-      state.offlineCaching = true;
-      state.offlineReady = false;
-      state.offlineCachedCount = clamp(
-        Number(data.done),
-        0,
-        Number.MAX_SAFE_INTEGER,
-      );
-      state.offlineTotalCount = clamp(
-        Number(data.total),
-        0,
-        Number.MAX_SAFE_INTEGER,
-      );
-      state.offlineError = "";
-      const pct =
-        state.offlineTotalCount > 0
-          ? Math.round(
-            (state.offlineCachedCount / state.offlineTotalCount) * 100,
-          )
-          : 0;
-      showToast(
-        `Caching ${state.offlineCachedCount}/${state.offlineTotalCount} files`,
-        pct,
-        `${state.offlineTargetCount} episodes · ${pct}% complete`,
-      );
-      updateOfflineUI();
-      return;
-    }
-
-    if (data.type === "OFFLINE_COMPLETE") {
-      state.offlineCaching = false;
-      state.offlineCachedCount = clamp(
-        Number(data.cached),
-        0,
-        Number.MAX_SAFE_INTEGER,
-      );
-      state.offlineTotalCount = clamp(
-        Number(data.total),
-        0,
-        Number.MAX_SAFE_INTEGER,
-      );
-      const failedCount = clamp(Number(data.failed), 0, Number.MAX_SAFE_INTEGER);
-      const targetIds = Array.isArray(state.offlineTargetIds)
-        ? state.offlineTargetIds
-        : [];
-      const cachedUrls = Array.isArray(data.cachedUrls)
-        ? new Set(data.cachedUrls)
-        : null;
-      const cachedChapterIds = getCachedChapterIds(targetIds, cachedUrls, failedCount);
-
-      for (const id of cachedChapterIds) state.offlineChapters.add(id);
-      saveOfflineChapters();
-      state.offlineCachedChapterCount = cachedChapterIds.length;
-      state.offlineTargetCount = targetIds.length;
-      state.offlineReady = cachedChapterIds.length > 0;
-
-      const allChaptersCached =
-        targetIds.length > 0 &&
-        cachedChapterIds.length === targetIds.length &&
-        failedCount === 0;
-      state.offlineError = allChaptersCached
-        ? ""
-        : `Cached ${cachedChapterIds.length}/${targetIds.length} episodes. ${failedCount} files failed.`;
-
-      showToast(
-        allChaptersCached ? "Download complete!" : "Download completed with errors",
-        allChaptersCached ? 100 : getOfflineCompletionPercent(cachedChapterIds.length, targetIds.length),
-        allChaptersCached
-          ? `${cachedChapterIds.length} episodes cached`
-          : state.offlineError,
-      );
-      window.setTimeout(hideToast, 3000);
-
-      updateOfflineUI();
-      renderChapterList(); /* re-render to show offline indicators */
-      return;
-    }
-
-    if (data.type === "OFFLINE_ERROR") {
-      state.offlineCaching = false;
-      state.offlineReady = false;
-      state.offlineError =
-        asNonEmpty(data.message) || "Offline caching failed.";
-      updateOfflineUI();
-      hideToast();
-    }
-  }
-
-  function getCachedChapterIds(targetIds, cachedUrls, failedCount) {
-    if (!Array.isArray(targetIds) || !targetIds.length) return [];
-    if (!cachedUrls) return failedCount > 0 ? [] : targetIds.slice();
-
-    return targetIds.filter((id) => {
-      const entry = state.entriesById.get(id);
-      if (!entry || !entry.path) return false;
-      return cachedUrls.has(toAbsoluteUrl(toReaderPath(entry.path)));
-    });
-  }
-
-  function getOfflineCompletionPercent(done, total) {
-    const max = Math.max(0, Number(total) || 0);
-    if (!max) return 0;
-    return Math.round((Math.max(0, Number(done) || 0) / max) * 100);
-  }
-
-  function updateOfflineUI() {
-    if (!els.offlineCacheBtn || !els.offlineStatus) return;
-
-    if (!state.offlineSupported) {
-      els.offlineCacheBtn.disabled = true;
-      els.offlineCacheBtn.textContent = "Offline unavailable";
-      els.offlineStatus.textContent = "Needs HTTPS or localhost.";
-      return;
-    }
-
-    if (state.offlineError) {
-      els.offlineCacheBtn.disabled = false;
-      els.offlineCacheBtn.textContent = "Retry offline download";
-      els.offlineStatus.textContent = state.offlineError;
-      return;
-    }
-
-    if (state.offlineCaching) {
-      const done = Math.max(0, state.offlineCachedCount);
-      const total = Math.max(done, state.offlineTotalCount);
-      els.offlineCacheBtn.disabled = true;
-      els.offlineCacheBtn.textContent = "Downloading…";
-      els.offlineStatus.textContent =
-        total > 0 ? `Caching ${done}/${total} files` : "Preparing…";
-      return;
-    }
-
-    if (state.offlineReady) {
-      els.offlineCacheBtn.disabled = false;
-      els.offlineCacheBtn.textContent = "Refresh offline cache";
-      els.offlineStatus.textContent =
-        `${state.offlineTargetCount} episodes cached` +
-        (navigator.onLine ? "" : " (offline)");
-      return;
-    }
-
-    els.offlineCacheBtn.disabled = !state.entries.length;
-    els.offlineCacheBtn.textContent = "Download next 100 episodes";
-    els.offlineStatus.textContent = state.entries.length
-      ? "Cache current + next 99 episodes for offline reading."
-      : "Load chapter index first.";
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     TOAST (download progress)
-  ───────────────────────────────────────────────────────────── */
-  function showToast(label, percent, detail) {
-    if (!els.dlToast) return;
-    els.dlToast.hidden = false;
-    els.dlToastLabel.textContent = label || "";
-    els.dlToastDetail.textContent = detail || "";
-    els.dlToastBar.style.width = `${clamp(Number(percent) || 0, 0, 100)}%`;
-  }
-
-  function hideToast() {
-    if (!els.dlToast) return;
-    els.dlToast.hidden = true;
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     MANIFEST LOADING
-  ───────────────────────────────────────────────────────────── */
+  /* ═════════════════════════════════════════════════════════════
+     MANIFEST
+  ═════════════════════════════════════════════════════════════ */
   async function loadManifest() {
     try {
       const res = await fetch("./manifest.json", { cache: "default" });
-      if (!res.ok) throw new Error(`Unable to load manifest (${res.status})`);
-
+      if (!res.ok) throw new Error(`Unable to load the chapter index (${res.status}).`);
       const payload = await res.json();
-      const rawEntries = extractManifestEntries(payload);
-      if (!rawEntries) {
-        throw new Error("Chapter index format is invalid. Regenerate manifest.");
-      }
+      const raw = extractManifestEntries(payload);
+      if (!raw) throw new Error("Chapter index format is invalid. Regenerate manifest.json.");
 
-      state.entries = normalizeEntries(rawEntries);
-      if (!state.entries.length && rawEntries.length > 0) {
-        throw new Error("Chapter index entries are invalid. Regenerate manifest.");
+      state.entries = normalizeEntries(raw);
+      buildDisplayTitles(state.entries);
+      state.byId = new Map(state.entries.map((e) => [e.id, e]));
+      state.bySource = new Map();
+      for (const entry of state.entries) {
+        const list = state.bySource.get(entry.sourceLabel);
+        if (list) list.push(entry);
+        else state.bySource.set(entry.sourceLabel, [entry]);
       }
-      state.entriesById = new Map(state.entries.map((e) => [e.id, e]));
-      state.entriesBySource = buildEntriesBySource(state.entries);
-
-      normalizeSourceSetting();
-      renderSourceFilter();
-      renderChapterList();
-      updateOfflineUI();
-      updateStats();
+      state.sources = [...state.bySource.keys()];
+      state.bySource.forEach((list) => list.forEach((entry, i) => (entry.index = i)));
 
       if (!state.entries.length) {
-        if (els.chapterInfo)
-          els.chapterInfo.textContent = "No markdown files indexed.";
+        renderNotice("No chapters yet", "The chapter index is empty.");
         return;
       }
 
-      const lastChapter =
-        getStorageItem(LAST_CHAPTER_KEY) || getStorageItem(LEGACY_LAST_KEY);
-      const defaultFirst = state.entries[0].id;
-      const initial = state.entriesById.has(lastChapter)
-        ? lastChapter
-        : defaultFirst;
+      const fromHash = idFromHash();
+      const last = getStorageItem(LAST_CHAPTER_KEY) || getStorageItem(LEGACY_LAST_KEY);
+      const preferredList = state.bySource.get(state.settings.language);
+      const initial =
+        (fromHash && state.byId.has(fromHash) && fromHash) ||
+        (last && state.byId.has(last) && last) ||
+        (preferredList && preferredList[0].id) ||
+        state.entries[0].id;
 
-      if (initial)
-        await openChapter(initial, {
-          closeSidebarOnMobile: false,
-          useSavedPosition: true,
-        });
+      updateOfflineUI();
+      await openChapter(initial, { restore: true });
+      verifyOfflineChapters();
     } catch (err) {
-      if (els.libraryMeta)
-        els.libraryMeta.textContent = "Failed to load chapter index";
-      if (els.chapterInfo)
-        els.chapterInfo.textContent = String(err.message || err);
-      renderChapterContent(
-        '<p class="empty-state">Run <code>python3 reader/generate_manifest.py</code> then reload.</p>',
-        { useSavedPosition: false },
+      renderNotice(
+        "Couldn’t load the library",
+        String((err && err.message) || err),
+        "Run <code>python reader/generate_manifest.py</code>, then reload.",
       );
+      updateTopbar(null);
     }
   }
 
-  /* ─────────────────────────────────────────────────────────────
-     ENTRY NORMALIZATION
-  ───────────────────────────────────────────────────────────── */
   function extractManifestEntries(payload) {
     if (Array.isArray(payload)) return payload;
     if (!payload || typeof payload !== "object") return null;
-    if (Array.isArray(payload.entries)) return payload.entries;
-    if (Array.isArray(payload.chapters)) return payload.chapters;
-    if (Array.isArray(payload.items)) return payload.items;
+    for (const key of ["entries", "chapters", "items"]) {
+      if (Array.isArray(payload[key])) return payload[key];
+    }
     return null;
   }
+
   function normalizeEntries(raw) {
-    if (!Array.isArray(raw)) return [];
     const result = [];
     for (const entry of raw) {
       if (!entry || typeof entry !== "object") continue;
-      const id =
-        asNonEmpty(entry.id) ||
-        asNonEmpty(entry.path) ||
-        asNonEmpty(entry.file);
-      const path =
-        asNonEmpty(entry.path) ||
-        asNonEmpty(entry.file) ||
-        asNonEmpty(entry.url) ||
-        id;
+      const id = asNonEmpty(entry.id) || asNonEmpty(entry.path) || asNonEmpty(entry.file);
+      const path = asNonEmpty(entry.path) || asNonEmpty(entry.file) || asNonEmpty(entry.url) || id;
       if (!id || !path) continue;
-
-      const sourceLabel =
-        asNonEmpty(entry.sourceLabel) || asNonEmpty(entry.source) || "Library";
-      const group = asNonEmpty(entry.group) || asNonEmpty(entry.folder) || "";
-      const title =
-        asNonEmpty(entry.title) || asNonEmpty(entry.name) || titleFromPath(path);
-
+      const sourceLabel = asNonEmpty(entry.sourceLabel) || asNonEmpty(entry.source) || "Library";
+      const title = asNonEmpty(entry.title) || asNonEmpty(entry.name) || titleFromPath(path);
+      const episode = Number.isFinite(entry.episode) ? entry.episode : numberFromPath(path);
       result.push({
         id,
         path,
         sourceLabel,
-        group,
+        group: asNonEmpty(entry.group) || asNonEmpty(entry.folder) || "",
         title,
-        groupLabel: `${sourceLabel} / ${group || "root"}`,
-        searchText: `${title} ${path} ${group}`.toLowerCase(),
+        episode,
+        lang: LANG_CODES[sourceLabel] || "",
+        parsed: parseTitle(title),
+        index: 0,
+        display: null,
+        searchText: "",
       });
     }
     return result;
   }
 
-  function buildEntriesBySource(entries) {
-    const map = new Map();
-    for (const entry of entries) {
-      const list = map.get(entry.sourceLabel);
-      if (list) list.push(entry);
-      else map.set(entry.sourceLabel, [entry]);
+  /* "Chapter 12 - Darkness of Spring!"   "Chapter 172"
+     "အခန်း ၃ - ကျောက်တုံးမည်း (The Black Stone)"   "အခန်း ၆၄၈"
+     A trailing "(…)" is an English gloss only if it has Latin letters and no
+     Burmese, so part numbers such as "(၁)" stay in the name.            */
+  function parseTitle(title) {
+    let rest = title.trim();
+    let sub = "";
+    const paren = rest.match(/^(.*\S)\s*\(([^()]+)\)\s*$/);
+    if (paren && /[A-Za-z㐀-鿿]/.test(paren[2]) && !/[\u1000-\u109f]/.test(paren[2])) {
+      rest = paren[1].trim();
+      sub = paren[2].trim();
     }
-    return map;
+    let eyebrow = "";
+    let name = rest;
+    const dash = rest.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+    if (dash) {
+      eyebrow = dash[1].trim();
+      name = dash[2].trim();
+    } else if (/^(chapter|ch\.?|အခန်း)\s*[\d၀-၉]+$/i.test(rest)) {
+      eyebrow = rest;
+      name = "";
+    }
+    let subEn = "";
+    let subZh = "";
+    if (sub) {
+      const slash = sub.lastIndexOf(" / ");
+      if (slash >= 0) {
+        subEn = sub.slice(0, slash).trim();
+        subZh = sub.slice(slash + 3).trim();
+      } else if (/[㐀-鿿]/.test(sub)) {
+        subZh = sub;
+      } else {
+        subEn = sub;
+      }
+      subEn = subEn.replace(/^chapter\s+\d+\s*[-–—:]\s*/i, "").trim();
+    }
+    return { eyebrow, name, subEn, subZh };
+  }
+
+  /* Cross-reference translations by episode number so every chapter gets
+     a name and its original Chinese title (from the bilingual Burmese titles). */
+  function buildDisplayTitles(entries) {
+    const ref = new Map();
+    for (const e of entries) {
+      if (e.episode == null) continue;
+      const known = ref.get(e.episode) || {};
+      if (e.parsed.subEn && !known.en) known.en = e.parsed.subEn;
+      if (e.parsed.subZh && !known.zh) known.zh = e.parsed.subZh;
+      if (e.lang === "en" && e.parsed.name && !known.en) known.en = e.parsed.name;
+      ref.set(e.episode, known);
+    }
+
+    for (const e of entries) {
+      const r = (e.episode != null && ref.get(e.episode)) || {};
+      let eyebrow = e.parsed.eyebrow;
+      let name = e.parsed.name;
+      let subEn = e.parsed.subEn;
+      let subZh = e.parsed.subZh || r.zh || "";
+      if (!name && r.en && e.lang !== "my") name = r.en;
+      if (!name) {
+        name = eyebrow || e.title;
+        eyebrow = "";
+      }
+      if (e.lang === "my" && !subEn && r.en) subEn = r.en;
+      if (e.lang !== "my") subEn = "";
+      if (e.episode === 0 && /^chapter\s*0$/i.test(eyebrow)) eyebrow = "";
+
+      e.display = { eyebrow, name, subEn, subZh };
+      e.searchText = asciiDigits(
+        [e.title, name, eyebrow, subEn, subZh, e.episode]
+          .filter((v) => v !== "" && v != null)
+          .join(" ")
+          .toLowerCase(),
+      );
+    }
   }
 
   function titleFromPath(path) {
@@ -1065,626 +652,334 @@
     return stem.replace(/\.md$/i, "").replace(/[_-]+/g, " ").trim() || path;
   }
 
-  function asNonEmpty(v) {
-    if (typeof v !== "string") return "";
-    return v.trim();
+  function numberFromPath(path) {
+    const m = (path.split("/").pop() || "").match(/(\d+)/);
+    return m ? Number(m[1]) : null;
   }
 
-  /* ─────────────────────────────────────────────────────────────
-     SOURCE FILTER
-  ───────────────────────────────────────────────────────────── */
-  function normalizeSourceSetting() {
-    const sources = new Set(state.entries.map((e) => e.sourceLabel));
-    const s = state.settings.source;
-    if (s === FILTER_BOOKMARK && state.bookmarks.size === 0) {
-      state.settings.source = FILTER_ALL;
-      saveSettings();
-      return;
-    }
-    if (s === FILTER_OFFLINE && state.offlineChapters.size === 0) {
-      state.settings.source = FILTER_ALL;
-      saveSettings();
-      return;
-    }
-    if (
-      s !== FILTER_ALL &&
-      s !== FILTER_BOOKMARK &&
-      s !== FILTER_OFFLINE &&
-      !sources.has(s)
-    ) {
-      state.settings.source = FILTER_ALL;
-      saveSettings();
-    }
-  }
-
-  function renderSourceFilter() {
-    const sources = [...new Set(state.entries.map((e) => e.sourceLabel))];
-    const current = state.settings.source;
-    const fragment = document.createDocumentFragment();
-
-    /* All */
-    fragment.appendChild(
-      buildFilterChip(
-        "All",
-        FILTER_ALL,
-        current === FILTER_ALL,
-        bookIcon(false),
-      ),
-    );
-
-    /* Per-source */
-    for (const src of sources) {
-      fragment.appendChild(buildFilterChip(src, src, current === src));
-    }
-
-    /* Bookmarks */
-    fragment.appendChild(
-      buildFilterChip(
-        "Bookmarks",
-        FILTER_BOOKMARK,
-        current === FILTER_BOOKMARK,
-        bookmarkIcon(),
-      ),
-    );
-
-    /* Available Offline */
-    fragment.appendChild(
-      buildFilterChip(
-        "Offline",
-        FILTER_OFFLINE,
-        current === FILTER_OFFLINE,
-        offlineIcon(),
-      ),
-    );
-
-    els.sourceFilter.replaceChildren(fragment);
-  }
-
-  function buildFilterChip(label, value, active, iconEl) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `filter-chip${active ? " active" : ""}`;
-    btn.setAttribute("aria-pressed", active ? "true" : "false");
-
-    if (iconEl) {
-      if (typeof iconEl.setAttribute === "function") {
-        iconEl.setAttribute("class", "filter-chip-icon");
-      } else {
-        iconEl.className = "filter-chip-icon";
-      }
-      btn.appendChild(iconEl);
-    }
-
-    btn.appendChild(document.createTextNode(label));
-
-    btn.addEventListener("click", () => {
-      state.settings.source = value;
-      saveSettings();
-      renderSourceFilter();
-      renderChapterList();
-    });
-    return btn;
-  }
-
-  /* Small SVG factories for filter chips */
-  function bookmarkIcon() {
-    const svg = svgEl("0 0 24 24");
-    svg.innerHTML =
-      '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>';
-    return svg;
-  }
-  function offlineIcon() {
-    const svg = svgEl("0 0 24 24");
-    svg.innerHTML =
-      '<path d="M12 3v13M5 14l7 7 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>';
-    return svg;
-  }
-  function bookIcon() {
-    const svg = svgEl("0 0 24 24");
-    svg.innerHTML =
-      '<rect x="3" y="4" width="18" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="13" width="18" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/>';
-    return svg;
-  }
-  function svgEl(viewBox) {
-    const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    s.setAttribute("viewBox", viewBox);
-    s.setAttribute("aria-hidden", "true");
-    return s;
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     CHAPTER LIST RENDERING
-  ───────────────────────────────────────────────────────────── */
-  function scheduleChapterListRender() {
-    if (state.searchRenderTimer) clearTimeout(state.searchRenderTimer);
-    state.searchRenderTimer = window.setTimeout(() => {
-      state.searchRenderTimer = null;
-      renderChapterList();
-    }, SEARCH_DEBOUNCE_MS);
-  }
-
-  function resetChapterRenderLimit(filtered) {
-    if (!filtered.length) {
-      state.chapterRenderLimit = 0;
-      return;
-    }
-    state.chapterRenderLimit = Math.min(
-      filtered.length,
-      CHAPTER_LIST_BATCH_SIZE,
-    );
-  }
-
-  function extendChapterRenderLimit() {
-    if (state.chapterRenderLimit >= state.filteredEntries.length) return false;
-    state.chapterRenderLimit = Math.min(
-      state.filteredEntries.length,
-      state.chapterRenderLimit + CHAPTER_LIST_BATCH_SIZE,
-    );
-    renderChapterList();
-    return true;
-  }
-
-  function renderChapterList() {
-    if (state.searchRenderTimer) {
-      clearTimeout(state.searchRenderTimer);
-      state.searchRenderTimer = null;
-    }
-
-    const query = els.searchInput.value.trim().toLowerCase();
-    const filter = state.settings.source;
-    const renderKey = `${filter}\u0000${query}`;
-    const renderKeyChanged = renderKey !== state.chapterRenderKey;
-    const previousScrollTop = els.chapterList.scrollTop;
-
-    /* Resolve base entries for the current source filter */
-    let baseEntries;
-    if (filter === FILTER_ALL) {
-      baseEntries = state.entries;
-    } else if (filter === FILTER_BOOKMARK) {
-      baseEntries = state.entries.filter((e) => state.bookmarks.has(e.id));
-    } else if (filter === FILTER_OFFLINE) {
-      baseEntries = state.entries.filter((e) =>
-        state.offlineChapters.has(e.id),
-      );
-    } else {
-      baseEntries = state.entriesBySource.get(filter) || [];
-    }
-
-    const filtered = query
-      ? baseEntries.filter((e) => e.searchText.includes(query))
-      : baseEntries;
-    state.filteredEntries = filtered;
-    state.chapterRenderKey = renderKey;
-
-    if (renderKeyChanged) {
-      resetChapterRenderLimit(filtered);
-    } else if (!filtered.length) {
-      state.chapterRenderLimit = 0;
-    } else if (state.chapterRenderLimit <= 0) {
-      resetChapterRenderLimit(filtered);
-    } else {
-      state.chapterRenderLimit = Math.min(
-        state.chapterRenderLimit,
-        filtered.length,
-      );
-    }
-
-    const visibleEntries = filtered.slice(0, state.chapterRenderLimit);
-
-    const fragment = document.createDocumentFragment();
-    const chapterButtonById = new Map();
-    state.activeChapterButtonId = null;
-
-    if (!filtered.length) {
-      const empty = document.createElement("li");
-      empty.className = "chapter-group-header";
-      empty.textContent =
-        filter === FILTER_BOOKMARK
-          ? "No bookmarks yet — tap the bookmark button while reading."
-          : filter === FILTER_OFFLINE
-            ? "No chapters cached offline yet."
-            : "No chapters match this search.";
-      fragment.appendChild(empty);
-      els.chapterList.replaceChildren(fragment);
-      state.chapterButtonById = chapterButtonById;
-      updateLibraryMeta();
-      updateNavButtons();
-      return;
-    }
-
-    let lastGroupKey = "";
-    for (const entry of visibleEntries) {
-      const groupKey = entry.groupLabel;
-
-      if (groupKey !== lastGroupKey) {
-        const groupLi = document.createElement("li");
-        const groupHead = document.createElement("div");
-        groupHead.className = "chapter-group-header";
-        groupHead.textContent = groupKey;
-        groupLi.appendChild(groupHead);
-        fragment.appendChild(groupLi);
-        lastGroupKey = groupKey;
-      }
-
-      const rowLi = document.createElement("li");
-      rowLi.className = "chapter-row";
-
-      const btn = document.createElement("button");
-      const isActive = entry.id === state.currentId;
-      btn.type = "button";
-      btn.className = `chapter-item${isActive ? " active" : ""}`;
-      btn.dataset.chapterId = entry.id;
-      if (isActive) btn.setAttribute("aria-current", "page");
-      if (isActive) state.activeChapterButtonId = entry.id;
-
-      /* Header row: title + badges */
-      const header = document.createElement("div");
-      header.className = "chapter-item-header";
-
-      const titleDiv = document.createElement("div");
-      titleDiv.className = "chapter-title";
-      titleDiv.textContent = entry.title;
-
-      const badges = document.createElement("div");
-      badges.className = "chapter-badges";
-
-      /* Bookmark dot */
-      if (state.bookmarks.has(entry.id)) {
-        const dot = document.createElement("span");
-        dot.className = "bookmark-dot";
-        dot.title = "Bookmarked";
-        badges.appendChild(dot);
-      }
-
-      /* Offline dot */
-      if (state.offlineChapters.has(entry.id)) {
-        const dot = document.createElement("span");
-        dot.className = "offline-dot";
-        dot.title = "Available offline";
-        badges.appendChild(dot);
-      }
-
-      /* Read status dot */
-      const status = getReadStatus(entry.id);
-      const statusDot = document.createElement("span");
-      statusDot.className = `status-dot ${status}`;
-      statusDot.title = statusLabel(status);
-      badges.appendChild(statusDot);
-
-      header.appendChild(titleDiv);
-      header.appendChild(badges);
-
-      /* Path (clean breadcrumb) */
-      const pathDiv = document.createElement("div");
-      pathDiv.className = "chapter-path";
-      pathDiv.textContent = entry.group
-        ? `${entry.sourceLabel} \u2022 ${entry.group}`
-        : entry.sourceLabel;
-
-      /* Progress strip */
-      const strip = document.createElement("div");
-      strip.className = "chapter-progress-strip";
-      const fill = document.createElement("div");
-      fill.className = "chapter-progress-fill";
-      fill.style.width = `${getProgressPercent(entry.id)}%`;
-      strip.appendChild(fill);
-
-      btn.appendChild(header);
-      btn.appendChild(pathDiv);
-      btn.appendChild(strip);
-
-      rowLi.appendChild(btn);
-      fragment.appendChild(rowLi);
-      chapterButtonById.set(entry.id, btn);
-    }
-
-    if (visibleEntries.length < filtered.length) {
-      const loadMoreRow = document.createElement("li");
-      loadMoreRow.className = "chapter-row chapter-row-load-more";
-
-      const loadMoreBtn = document.createElement("button");
-      loadMoreBtn.type = "button";
-      loadMoreBtn.className = "icon-btn chapter-load-more-btn";
-      loadMoreBtn.dataset.action = "load-more";
-      loadMoreBtn.textContent =
-        `Show more chapters (${visibleEntries.length.toLocaleString()} / ` +
-        `${filtered.length.toLocaleString()})`;
-
-      loadMoreRow.appendChild(loadMoreBtn);
-      fragment.appendChild(loadMoreRow);
-    }
-
-    state.chapterButtonById = chapterButtonById;
-    els.chapterList.replaceChildren(fragment);
-    if (!renderKeyChanged) {
-      els.chapterList.scrollTop = previousScrollTop;
-    }
-    updateLibraryMeta();
-    updateNavButtons();
-  }
-
-  function handleChapterListScroll() {
-    if (!els.chapterList) return;
-    if (state.chapterRenderLimit >= state.filteredEntries.length) return;
-
-    const remaining =
-      els.chapterList.scrollHeight -
-      els.chapterList.scrollTop -
-      els.chapterList.clientHeight;
-    if (remaining <= CHAPTER_LIST_SCROLL_THRESHOLD) {
-      extendChapterRenderLimit();
-    }
-  }
-
-  function getProgressPercent(chapterId) {
-    const snap = state.progress[chapterId];
-    if (!snap) return 0;
-    /* We store scroll position; use a rough 0-100 mapping based on ratio if available */
-    if (snap && typeof snap === "object" && typeof snap.ratio === "number") {
-      return clamp(Math.round(snap.ratio * 100), 0, 100);
-    }
-    /* Can't know max scroll without rendering; return 0 or a stored percent */
-    if (snap && typeof snap === "object" && typeof snap.percent === "number") {
-      return clamp(Math.round(snap.percent), 0, 100);
-    }
-    return 0;
-  }
-
-  function getReadStatus(chapterId) {
-    const pct = getProgressPercent(chapterId);
-    if (pct >= 90) return "completed";
-    if (pct > 2) return "in-progress";
-    return "unread";
-  }
-
-  function statusLabel(status) {
-    if (status === "completed") return "Completed";
-    if (status === "in-progress") return "In progress";
-    return "Unread";
-  }
-
-  function updateLibraryMeta() {
-    const total = state.entries.length;
-    const visible = state.filteredEntries.length;
-    if (!total) {
-      els.libraryMeta.textContent = "No chapters indexed";
-      return;
-    }
-    if (visible === total) {
-      els.libraryMeta.textContent = `${total.toLocaleString()} chapters`;
-    } else {
-      els.libraryMeta.textContent = `${visible.toLocaleString()} of ${total.toLocaleString()} chapters`;
-    }
-  }
-
-  function setActiveChapterInList(chapterId) {
-    if (
-      state.activeChapterButtonId &&
-      state.activeChapterButtonId !== chapterId
-    ) {
-      const prev = state.chapterButtonById.get(state.activeChapterButtonId);
-      if (prev) {
-        prev.classList.remove("active");
-        prev.removeAttribute("aria-current");
-      }
-    }
-    const next = state.chapterButtonById.get(chapterId);
-    if (!next) {
-      state.activeChapterButtonId = null;
-      return;
-    }
-    next.classList.add("active");
-    next.setAttribute("aria-current", "page");
-    state.activeChapterButtonId = chapterId;
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     CHAPTER LIST INTERACTIONS
-  ───────────────────────────────────────────────────────────── */
-  function handleChapterListClick(e) {
-    if (Date.now() < state.ignoreNextChapterClickUntil) {
-      e.preventDefault();
-      closeBookDetailSheet();
-      return;
-    }
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    const loadMoreBtn = target.closest("button[data-action='load-more']");
-    if (loadMoreBtn) {
-      extendChapterRenderLimit();
-      return;
-    }
-    const btn = target.closest("button.chapter-item[data-chapter-id]");
-    if (!btn) return;
-    const id = btn.dataset.chapterId;
-    if (!id) return;
-    openChapter(id, { closeSidebarOnMobile: true });
-  }
-
-  /* ─────────────────────────────────────────────────────────────
+  /* ═════════════════════════════════════════════════════════════
      OPEN CHAPTER
-  ───────────────────────────────────────────────────────────── */
-  async function openChapter(chapterId, options = {}) {
-    if (isBookDetailOpen()) closeBookDetailSheet();
-    stopAutoScroll();
-    state.autoScrollFallbackTop = 0;
-    clearAutoScrollFallback();
-
-    const entry = state.entriesById.get(chapterId);
+  ═════════════════════════════════════════════════════════════ */
+  async function openChapter(id, opts = {}) {
+    const entry = state.byId.get(id);
     if (!entry) return;
 
-    const closeMobile = Boolean(options.closeSidebarOnMobile);
-    const useSavedPos = options.useSavedPosition !== false;
-
-    persistCurrentProgress();
+    stopAutoScroll();
+    if (state.currentId && !state.loading) persistProgressNow();
     flushProgressSave();
 
-    state.currentId = chapterId;
-    setStorageItem(LAST_CHAPTER_KEY, chapterId);
+    state.currentId = id;
+    state.loading = true;
+    state.positionReady = false;
+    state.userScrolled = false;
+    state.settings.language = entry.sourceLabel;
+    saveSettings();
+    setStorageItem(LAST_CHAPTER_KEY, id);
+    updateUrl(entry);
 
-    setActiveChapterInList(chapterId);
-    scrollActiveChapterIntoView();
-    setChapterMeta(entry, "Loading…");
-    animateReaderTransition();
-    setChapterLoading(true);
-    els.content.innerHTML = '<p class="empty-state">Loading chapter…</p>';
+    renderChapterHeader(entry);
+    updateTopbar(entry);
+    updateBookmarkUI();
+    updateNavButtons();
+    renderChapterLanguageOptions();
+    showSkeleton(entry);
+    scrollToY(0);
+    setChromeVisible(true);
+    updateProgressUI(0);
 
-    updateBookmarkButton(chapterId);
-
-    if (state.activeFetchController) state.activeFetchController.abort();
-
-    const requestId = ++state.requestSequence;
+    if (state.fetchController) state.fetchController.abort();
+    const requestId = ++state.requestSeq;
     const controller = new AbortController();
-    state.activeFetchController = controller;
+    state.fetchController = controller;
 
     try {
-      const chapterUrl = toReaderPath(entry.path);
-      let res = null;
-      let markdown = null;
+      const markdown = await fetchChapterText(entry, controller.signal);
+      if (!isActiveRequest(requestId, id)) return;
 
-      try {
-        res = await fetch(chapterUrl, {
-          cache: "default",
-          signal: controller.signal,
-        });
-      } catch (networkErr) {
-        if (networkErr && networkErr.name === "AbortError") throw networkErr;
-        /* Network failed — fall through to cache lookup */
-        res = null;
-      }
+      const fragment = renderMarkdown(markdown, entry.path);
+      els.chapterBody.replaceChildren(fragment);
+      els.chapterBody.lang = entry.lang || "";
+      renderChapterEnd(entry);
+      playEnterAnimation();
 
-      if (res && res.ok) {
-        markdown = await res.text();
-      } else {
-        /* Try the Cache Storage directly.
-           Chapters live outside the service-worker scope on GitHub Pages,
-           so the SW can't intercept their fetches, but cacheUrls() did
-           store them. Resolve them here so offline mode actually works. */
-        const cachedText = await readCachedMarkdown(chapterUrl);
-        if (cachedText !== null) {
-          markdown = cachedText;
-        } else if (res) {
-          throw new Error(`Could not open ${entry.path} (${res.status})`);
-        } else {
-          throw new Error(
-            navigator.onLine
-              ? `Could not open ${entry.path}`
-              : `Offline and this chapter isn't cached yet.`,
-          );
-        }
-      }
-
-      if (!isActiveRequest(requestId, chapterId)) return;
-
-      const html = renderMarkdownToSafeHtml(markdown, entry.path);
-      renderChapterContent(html, {
-        useSavedPosition: useSavedPos,
-        sourceLabel: entry.sourceLabel,
-      });
-      setChapterMeta(entry, "");
-      updateChapterMetaBadges(chapterId);
-
-      if (closeMobile) setSidebarOpen(false);
+      state.loading = false;
+      restorePosition(entry, opts);
     } catch (err) {
       if (err && err.name === "AbortError") return;
-      if (!isActiveRequest(requestId, chapterId)) return;
-      const msg = String(err.message || err);
-      setChapterMeta(entry, "");
-      const safeMsg = escapeHtml(msg);
-      const retryId = `retry-${Date.now()}`;
-      renderChapterContent(
-        `<div class="error-card">
-        <p class="error-card-title">Failed to load chapter</p>
-        <p class="error-card-detail">${safeMsg}</p>
-        <button class="error-retry-btn" id="${retryId}" type="button">Retry</button>
-      </div>`,
-        { useSavedPosition: false },
+      if (!isActiveRequest(requestId, id)) return;
+      state.loading = false;
+      renderNotice("Couldn’t open this chapter", String((err && err.message) || err), null, () =>
+        openChapter(id, opts),
       );
-      /* Bind retry */
-      const retryBtn = document.getElementById(retryId);
-      if (retryBtn) retryBtn.addEventListener("click", () => openChapter(chapterId, options));
     } finally {
-      if (requestId === state.requestSequence) {
-        state.activeFetchController = null;
-        setChapterLoading(false);
+      if (requestId === state.requestSeq) {
+        state.fetchController = null;
+        updateNavButtons();
+        updateAutoScrollUI();
       }
     }
   }
 
-  function isActiveRequest(requestId, chapterId) {
-    return requestId === state.requestSequence && chapterId === state.currentId;
-  }
-
-  function scrollActiveChapterIntoView() {
-    requestAnimationFrame(() => {
-      const active = els.chapterList.querySelector(".chapter-item.active");
-      if (active)
-        active.scrollIntoView({ block: "nearest", inline: "nearest" });
-    });
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     CHAPTER CONTENT RENDERING
-  ───────────────────────────────────────────────────────────── */
-  function renderChapterContent(html, options = {}) {
-    const useSavedPosition = Boolean(options.useSavedPosition);
-    const output =
-      html ||
-      '<p class="empty-state">Pick any markdown file to start reading.</p>';
-
-    els.content.classList.remove("reader-transition-enter");
-    void els.content.offsetWidth;
-    els.content.classList.add("reader-transition-enter");
-    els.content.innerHTML = output;
-    applyContentLang(options.sourceLabel);
-
-    requestAnimationFrame(() => {
-      applyProgressGlow(0);
-      if (
-        useSavedPosition &&
-        state.currentId &&
-        restoreChapterProgress(state.currentId)
-      ) {
-        scheduleScrollToTopButtonUpdate(els.contentStage.scrollTop);
-        updateReadProgressFromScroll();
-        applyProgressGlow(state.readProgress / 100);
-        return;
-      }
-      els.contentStage.scrollTop = 0;
-      if (state.currentId) {
-        setChapterProgress(state.currentId, 0, 0, 0);
-        scheduleProgressSave();
-      }
-      updateReadProgressFromScroll();
-      scheduleScrollToTopButtonUpdate(0);
-    });
-  }
-
-  function renderMarkdownToSafeHtml(markdown, chapterPath) {
-    let rendered;
-    const body = prepareChapterMarkdown(markdown);
+  async function fetchChapterText(entry, signal) {
+    const url = toReaderPath(entry.path);
+    let res = null;
     try {
-      if (window.marked && typeof window.marked.parse === "function") {
-        rendered = window.marked.parse(body, {
-          mangle: false,
-          headerIds: true,
-        });
-      } else {
-        rendered = `<pre>${escapeHtml(body)}</pre>`;
-      }
-    } catch (_) {
-      rendered = `<pre>${escapeHtml(body)}</pre>`;
+      res = await fetch(url, { cache: "default", signal });
+    } catch (err) {
+      if (err && err.name === "AbortError") throw err;
+      res = null;
     }
+    if (res && res.ok) return res.text();
 
-    const sanitized = sanitizeHtml(rendered);
-    return rewriteChapterLinks(sanitized, chapterPath);
+    /* Chapters live outside the service-worker scope on GitHub Pages,
+       so read them straight from Cache Storage when the network fails. */
+    const cached = await readCachedMarkdown(url);
+    if (cached !== null) return cached;
+    const offlineHint = "It isn’t downloaded yet. Reconnect, or use “Offline reading” in settings while online.";
+    /* 503 is what the service worker returns when the network is unreachable. */
+    if (!navigator.onLine || !res || res.status === 503) throw new Error(`You appear to be offline. ${offlineHint}`);
+    throw new Error(`The server returned an error (${res.status}). Please try again.`);
   }
 
-  /* Chapter files carry file scaffolding ("Title: …", a leading markdown
-     H1, and the "Body:" marker). Strip it so only the story text renders;
-     the reader header already shows the chapter title. The markers vary
-     across files ("Title:" vs "Title :", own line vs inline), and blank
-     lines can sit between them, so normalize at each step. */
+  function isActiveRequest(requestId, id) {
+    return requestId === state.requestSeq && id === state.currentId;
+  }
+
+  function restorePosition(entry, opts) {
+    const id = entry.id;
+    const snap = getChapterProgress(id);
+    const resolveTarget = () => {
+      const max = maxScroll();
+      if (typeof opts.startRatio === "number") return opts.startRatio * max;
+      if (opts.restore === false) return 0;
+      if (snap.done && snap.ratio >= 0.98) return 0; /* finished: re-read from the top */
+      if (snap.ratio > 0) return snap.ratio * max;
+      return Math.min(snap.scroll, max);
+    };
+
+    const requestId = state.requestSeq;
+    requestAnimationFrame(() => {
+      if (!isActiveRequest(requestId, id)) return;
+      scrollToY(resolveTarget());
+      const landedY = getScrollY();
+      state.positionReady = true;
+      updateProgressUI(currentRatio());
+
+      /* Web fonts can change the page height after first layout. Re-apply only
+         if nothing has moved the page since (a status-bar tap, a text-size
+         change or auto-scroll leave no touch event behind). */
+      if (document.fonts && document.fonts.status !== "loaded") {
+        document.fonts.ready.then(() => {
+          if (!isActiveRequest(requestId, id) || state.userScrolled || state.auto.active) return;
+          if (Math.abs(getScrollY() - landedY) > 2) return;
+          scrollToY(resolveTarget());
+          updateProgressUI(currentRatio());
+        });
+      }
+    });
+  }
+
+  function goSibling(direction) {
+    const entry = state.byId.get(state.currentId);
+    if (!entry || state.loading) return;
+    const list = state.bySource.get(entry.sourceLabel) || [];
+    const next = list[entry.index + direction];
+    if (next) openChapter(next.id, { restore: true });
+  }
+
+  function switchLanguage(sourceLabel) {
+    const entry = state.byId.get(state.currentId);
+    if (!entry || sourceLabel === entry.sourceLabel) return;
+    const target = findCounterpart(entry, sourceLabel);
+    if (!target) {
+      showToast("This chapter isn’t available in that language yet.", { duration: 2600 });
+      renderChapterLanguageOptions();
+      return;
+    }
+    const ratio = currentRatio();
+    closeSheet(els.settingsDialog);
+    openChapter(target.id, { startRatio: ratio });
+  }
+
+  function findCounterpart(entry, sourceLabel) {
+    const list = state.bySource.get(sourceLabel) || [];
+    if (entry.episode == null) return list[entry.index] || null;
+    return list.find((e) => e.episode === entry.episode) || null;
+  }
+
+  /* ═════════════════════════════════════════════════════════════
+     RENDERING
+  ═════════════════════════════════════════════════════════════ */
+  function renderChapterHeader(entry) {
+    const d = entry.display;
+    const lang = entry.lang || "";
+    els.chapterEyebrow.textContent = d.eyebrow;
+    els.chapterEyebrow.lang = lang;
+    els.chapterTitle.textContent = d.name;
+    els.chapterTitle.lang = lang;
+
+    els.chapterSub.replaceChildren();
+    els.chapterSub.removeAttribute("lang");
+    if (d.subEn) {
+      const en = document.createElement("span");
+      en.lang = "en";
+      en.textContent = d.subEn;
+      els.chapterSub.appendChild(en);
+    }
+    if (d.subZh) {
+      if (d.subEn) els.chapterSub.appendChild(document.createTextNode("  ·  "));
+      const zh = document.createElement("span");
+      zh.className = "zh";
+      zh.lang = "zh";
+      zh.textContent = d.subZh;
+      els.chapterSub.appendChild(zh);
+    }
+
+    document.title = `${d.name} · Pursuit of the Truth`;
+  }
+
+  function updateTopbar(entry) {
+    if (!entry) {
+      els.topbarEyebrow.textContent = "Pursuit of the Truth";
+      els.topbarName.textContent = "求魔";
+      return;
+    }
+    const d = entry.display;
+    els.topbarEyebrow.textContent = d.eyebrow || "Pursuit of the Truth";
+    els.topbarEyebrow.lang = d.eyebrow ? entry.lang : "en";
+    els.topbarName.textContent = d.name;
+    els.topbarName.lang = entry.lang || "";
+
+    const list = state.bySource.get(entry.sourceLabel) || [];
+    const lastEpisode = list.length ? list[list.length - 1].episode : null;
+    els.chapterPosition.textContent =
+      entry.episode === 0
+        ? "Prologue"
+        : entry.episode != null && lastEpisode != null
+          ? `Ch. ${entry.episode} / ${lastEpisode}`
+          : `${entry.index + 1} / ${list.length}`;
+  }
+
+  function showSkeleton(entry) {
+    const sk = document.createElement("div");
+    sk.className = "skeleton";
+    sk.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 9; i++) sk.appendChild(document.createElement("span"));
+    const status = document.createElement("p");
+    status.className = "sr-only";
+    status.setAttribute("role", "status");
+    status.textContent = `Loading ${entry.display.name}…`;
+    els.chapterBody.replaceChildren(sk, status);
+    els.chapterEnd.hidden = true;
+  }
+
+  function renderNotice(title, detail, hintHtml, onRetry) {
+    const box = document.createElement("div");
+    box.className = "notice";
+    const t = document.createElement("p");
+    t.className = "notice-title";
+    t.textContent = title;
+    const d = document.createElement("p");
+    d.className = "notice-detail";
+    d.textContent = detail || "";
+    box.append(t, d);
+    if (hintHtml) {
+      const h = document.createElement("p");
+      h.className = "notice-detail";
+      h.innerHTML = hintHtml; /* static, trusted string */
+      box.appendChild(h);
+    }
+    if (onRetry) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn";
+      b.textContent = "Try again";
+      b.addEventListener("click", onRetry);
+      box.appendChild(b);
+    }
+    els.chapterBody.replaceChildren(box);
+    els.chapterBody.removeAttribute("lang");
+    els.chapterEnd.hidden = true;
+  }
+
+  function renderChapterEnd(entry) {
+    const list = state.bySource.get(entry.sourceLabel) || [];
+    const next = list[entry.index + 1];
+    const frag = document.createDocumentFragment();
+
+    const mark = document.createElement("p");
+    mark.className = "end-mark";
+    mark.textContent = entry.display.eyebrow && entry.lang !== "my" ? `End of ${entry.display.eyebrow}` : "End of chapter";
+    frag.appendChild(mark);
+
+    if (next) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "end-next";
+      btn.dataset.action = "next";
+      const text = document.createElement("span");
+      text.className = "end-next-text";
+      const kicker = document.createElement("span");
+      kicker.className = "end-next-kicker";
+      kicker.textContent = next.display.eyebrow && next.lang !== "my" ? `Next · ${next.display.eyebrow}` : "Next chapter";
+      const title = document.createElement("span");
+      title.className = "end-next-title";
+      title.lang = next.lang || "";
+      title.textContent = next.display.name;
+      text.append(kicker, title);
+      btn.append(text, iconEl("arrow-right"));
+      frag.appendChild(btn);
+    } else {
+      const done = document.createElement("p");
+      done.className = "end-finished";
+      done.textContent = "You’ve reached the end of Pursuit of the Truth.";
+      frag.appendChild(done);
+    }
+
+    const links = document.createElement("div");
+    links.className = "end-links";
+    links.append(linkButton("Contents", "contents"), linkButton("Back to top", "top"));
+    frag.appendChild(links);
+
+    els.chapterEnd.replaceChildren(frag);
+    els.chapterEnd.hidden = false;
+  }
+
+  function linkButton(label, action) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "link-btn";
+    b.dataset.action = action;
+    b.textContent = label;
+    return b;
+  }
+
+  function handleEndCardClick(e) {
+    const btn = e.target instanceof Element ? e.target.closest("button[data-action]") : null;
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (action === "next") goSibling(1);
+    else if (action === "contents") openLibrary();
+    else if (action === "top") {
+      smoothScrollTo(0);
+      setChromeVisible(true);
+    }
+  }
+
+  function playEnterAnimation() {
+    if (MQ_REDUCED.matches) return;
+    els.chapter.classList.remove("is-entering");
+    void els.chapter.offsetWidth;
+    els.chapter.classList.add("is-entering");
+    els.chapter.addEventListener("animationend", () => els.chapter.classList.remove("is-entering"), {
+      once: true,
+    });
+  }
+
+  /* Chapter files carry scaffolding ("Title: …", a leading markdown H1 and a
+     "Body:" marker). Strip it so only the story renders; the header already
+     shows the title. Markers vary ("Title:" vs "Title :", own line vs inline)
+     and blank lines can sit between them, so normalise at each step. */
   function prepareChapterMarkdown(markdown) {
     let text = String(markdown || "").replace(/^\uFEFF/, "");
     text = text.replace(/^Title[ \t]*:[^\n]*\r?\n?/i, "");
@@ -1695,73 +990,95 @@
     return text;
   }
 
-  function sanitizeHtml(html) {
-    if (window.DOMPurify && typeof window.DOMPurify.sanitize === "function") {
-      return window.DOMPurify.sanitize(html);
+  /* Markdown → sanitized DOM fragment */
+  function renderMarkdown(markdown, chapterPath) {
+    const body = prepareChapterMarkdown(markdown);
+    let html;
+    try {
+      html =
+        window.marked && typeof window.marked.parse === "function"
+          ? window.marked.parse(body, { mangle: false, headerIds: false })
+          : `<pre>${escapeHtml(body)}</pre>`;
+    } catch (_) {
+      html = `<pre>${escapeHtml(body)}</pre>`;
     }
-    return html;
-  }
+    if (window.DOMPurify && typeof window.DOMPurify.sanitize === "function") {
+      html = window.DOMPurify.sanitize(html);
+    }
 
-  function rewriteChapterLinks(html, chapterPath) {
     const tpl = document.createElement("template");
     tpl.innerHTML = html;
+    const root = tpl.content;
 
-    const targets = [
-      { selector: "a[href]", attribute: "href" },
-      { selector: "img[src]", attribute: "src" },
-      { selector: "source[src]", attribute: "src" },
-      { selector: "video[src]", attribute: "src" },
-      { selector: "audio[src]", attribute: "src" },
-    ];
-
-    for (const { selector, attribute } of targets) {
-      for (const el of tpl.content.querySelectorAll(selector)) {
-        const raw = el.getAttribute(attribute);
-        const resolved = resolveRelativeAssetUrl(chapterPath, raw);
-        if (!resolved) continue;
-        el.setAttribute(attribute, resolved.href);
-        if (el.tagName === "A" && resolved.chapterId) {
-          el.dataset.chapterId = resolved.chapterId;
-        }
-      }
+    /* The chapter header is rendered separately; drop a duplicate H1 and a
+       leading "Chapter 12: Name" / "အခန်း ၁၂ - Name" line. */
+    let first = root.firstElementChild;
+    if (first && first.tagName === "H1") {
+      first.remove();
+      first = root.firstElementChild;
+    }
+    if (
+      first &&
+      /^(P|H[1-3])$/.test(first.tagName) &&
+      first.textContent.length <= 200 &&
+      /^(chapter|အခန်း)\s*[\d၀-၉]+\s*([:\-–—]|$)/i.test(first.textContent.trim())
+    ) {
+      first.remove();
     }
 
-    /* Harden any anchor that still points to an absolute URL (external link)
-       so the new tab can't hijack the opener. */
-    for (const a of tpl.content.querySelectorAll("a[href]")) {
+    /* Scene breaks written as ※※※, * * *, ~~~ etc. become one ornament. */
+    for (const p of root.querySelectorAll("p")) {
+      const text = p.textContent.trim();
+      if (text.length > 80 || !/^[※*＊·•◇◆~\-–—_\s]+$/.test(text)) continue;
+      if ((text.match(/[※*＊·•◇◆~\-–—_]/g) || []).length < 3) continue;
+      const hr = document.createElement("hr");
+      hr.className = "scene-break";
+      p.replaceWith(hr);
+    }
+    for (const hr of root.querySelectorAll("hr")) hr.setAttribute("aria-hidden", "true");
+
+    rewriteChapterLinks(root, chapterPath);
+    return root;
+  }
+
+  function rewriteChapterLinks(root, chapterPath) {
+    const targets = [
+      ["a[href]", "href"],
+      ["img[src]", "src"],
+      ["source[src]", "src"],
+      ["video[src]", "src"],
+      ["audio[src]", "src"],
+    ];
+    for (const [selector, attribute] of targets) {
+      for (const el of root.querySelectorAll(selector)) {
+        const resolved = resolveRelativeAssetUrl(chapterPath, el.getAttribute(attribute));
+        if (!resolved) continue;
+        el.setAttribute(attribute, resolved.href);
+        if (el.tagName === "A" && resolved.chapterId) el.dataset.chapterId = resolved.chapterId;
+      }
+    }
+    for (const a of root.querySelectorAll("a[href]")) {
       const href = a.getAttribute("href") || "";
       if (/^https?:\/\//i.test(href) && !a.dataset.chapterId) {
         a.setAttribute("target", "_blank");
         a.setAttribute("rel", "noopener noreferrer");
       }
     }
-
-    return tpl.innerHTML;
-  }
-
-  function applyContentLang(sourceLabel) {
-    if (!els.content) return;
-    const lang =
-      sourceLabel === "Burmese" ? "my" : sourceLabel === "English" ? "en" : "";
-    if (lang) els.content.setAttribute("lang", lang);
-    else els.content.removeAttribute("lang");
+    for (const img of root.querySelectorAll("img")) {
+      img.loading = "lazy";
+      img.decoding = "async";
+    }
   }
 
   function resolveRelativeAssetUrl(chapterPath, rawValue) {
     if (typeof rawValue !== "string") return null;
     const value = rawValue.trim();
-    if (!value || value.startsWith("#")) return null;
+    if (!value || value.startsWith("#") || value.startsWith("/")) return null;
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value)) return null;
-    if (value.startsWith("/")) return null;
-
     const resolved = resolveRelativePath(chapterPath, value);
     if (!resolved || !resolved.path) return null;
-
     const href = `${toReaderPath(resolved.path)}${resolved.suffix}`;
-    const isMarkdown = /\.md$/i.test(resolved.path);
-    const chapterId =
-      isMarkdown && state.entriesById.has(resolved.path) ? resolved.path : null;
-
+    const chapterId = /\.md$/i.test(resolved.path) && state.byId.has(resolved.path) ? resolved.path : null;
     return { href, chapterId };
   }
 
@@ -1770,9 +1087,7 @@
       const parts = baseFilePath.split("/");
       parts.pop();
       const baseDir = parts.join("/");
-      const baseUrl = new URL(
-        `https://reader.local/${baseDir ? `${baseDir}/` : ""}`,
-      );
+      const baseUrl = new URL(`https://reader.local/${baseDir ? `${baseDir}/` : ""}`);
       const resUrl = new URL(relativePath, baseUrl);
       const normPath = resUrl.pathname
         .replace(/^\/+/, "")
@@ -1792,691 +1107,260 @@
   }
 
   function handleContentLinkClick(e) {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    const anchor = target.closest("a[data-chapter-id]");
-    if (!anchor) return;
-    if (e.defaultPrevented || e.button !== 0) return;
+    const anchor = e.target instanceof Element ? e.target.closest("a[data-chapter-id]") : null;
+    if (!anchor || e.defaultPrevented || e.button !== 0) return;
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    const id = anchor.dataset.chapterId;
-    if (!id) return;
     e.preventDefault();
-    openChapter(id, { closeSidebarOnMobile: true });
+    openChapter(anchor.dataset.chapterId);
   }
 
-  /* ─────────────────────────────────────────────────────────────
-     CHAPTER META / HEADER
-  ───────────────────────────────────────────────────────────── */
-  function setChapterMeta(entry, detail) {
-    els.chapterTitle.textContent = entry ? entry.title : "Select a chapter";
-    if (els.chapterInfo) els.chapterInfo.textContent = detail || "";
+  /* ═════════════════════════════════════════════════════════════
+     SCROLL, PROGRESS & IMMERSIVE CHROME
+  ═════════════════════════════════════════════════════════════ */
+  function getScrollY() {
+    return window.scrollY || document.documentElement.scrollTop || 0;
   }
 
-  function setChapterLoading(loading) {
-    state.isLoadingChapter = Boolean(loading);
-    updateNavButtons();
-    updateAutoScrollUI();
+  function maxScroll() {
+    return Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
   }
 
-  function updateChapterMetaBadges(chapterId) {
-    if (!els.chapterMetaBadges) return;
-    const status = getReadStatus(chapterId);
-    const isBookmarked = state.bookmarks.has(chapterId);
-
-    els.chapterMetaBadges.innerHTML = "";
-
-    if (isBookmarked) {
-      const badge = document.createElement("span");
-      badge.className = "status-badge";
-      badge.style.color = "var(--bookmark-active)";
-      badge.style.borderColor = "var(--bookmark-active)";
-      badge.style.background =
-        "color-mix(in srgb, var(--bookmark-active) 12%, transparent)";
-      badge.textContent = "Bookmarked";
-      els.chapterMetaBadges.appendChild(badge);
-    }
-
-    if (status !== "unread") {
-      const badge = document.createElement("span");
-      badge.className = `status-badge ${status}`;
-      badge.textContent = statusLabel(status);
-      els.chapterMetaBadges.appendChild(badge);
-    }
+  function currentRatio() {
+    const max = maxScroll();
+    return max > 0 ? clamp(getScrollY() / max, 0, 1) : 0;
   }
 
-  /* ─────────────────────────────────────────────────────────────
-     NAVIGATION
-  ───────────────────────────────────────────────────────────── */
-  function moveToSibling(direction) {
-    if (!state.currentId) return;
-    const navEntries = getNavigationEntries();
-    if (!navEntries.length) return;
-    const idx = navEntries.findIndex((e) => e.id === state.currentId);
-    if (idx < 0) return;
-    const next = navEntries[idx + direction];
-    if (next) openChapter(next.id, { closeSidebarOnMobile: false });
+  function scrollToY(y) {
+    state.ignoreChromeScrollUntil = performance.now() + 250;
+    window.scrollTo(0, Math.max(0, y));
   }
 
-  function getNavigationEntries() {
-    const filter = state.settings.source;
-    if (filter === FILTER_ALL) return state.entries;
-    if (filter === FILTER_BOOKMARK)
-      return state.entries.filter((e) => state.bookmarks.has(e.id));
-    if (filter === FILTER_OFFLINE)
-      return state.entries.filter((e) => state.offlineChapters.has(e.id));
-    return state.entriesBySource.get(filter) || state.entries;
-  }
-
-  function updateNavButtons() {
-    const disabled = !state.currentId || state.isLoadingChapter;
-    if (disabled) {
-      [els.prevBtn, els.nextBtn, els.navPrevBtn, els.navNextBtn].forEach(
-        (b) => {
-          if (b) b.disabled = true;
-        },
-      );
-      return;
-    }
-
-    const navEntries = getNavigationEntries();
-    const idx = navEntries.findIndex((e) => e.id === state.currentId);
-
-    const prevDisabled = idx <= 0;
-    const nextDisabled = idx < 0 || idx >= navEntries.length - 1;
-
-    [els.prevBtn, els.navPrevBtn].forEach((b) => {
-      if (b) b.disabled = prevDisabled;
-    });
-    [els.nextBtn, els.navNextBtn].forEach((b) => {
-      if (b) b.disabled = nextDisabled;
-    });
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     BOOKMARKS
-  ───────────────────────────────────────────────────────────── */
-  function loadBookmarks() {
+  function smoothScrollTo(y) {
+    state.ignoreChromeScrollUntil = performance.now() + 900;
     try {
-      const raw = getStorageItem(BOOKMARKS_KEY);
-      if (!raw) return new Set();
-      const arr = JSON.parse(raw);
-      return new Set(Array.isArray(arr) ? arr : []);
+      window.scrollTo({ top: y, behavior: MQ_REDUCED.matches ? "auto" : "smooth" });
     } catch (_) {
-      return new Set();
+      window.scrollTo(0, y);
     }
   }
 
-  function saveBookmarks() {
-    setStorageItem(BOOKMARKS_KEY, JSON.stringify([...state.bookmarks]));
-  }
-
-  function toggleBookmarkForCurrent() {
-    if (!state.currentId) return;
-    toggleBookmark(state.currentId);
-    updateBookmarkButton(state.currentId);
-    updateChapterMetaBadges(state.currentId);
-    /* Update the list row if visible */
-    const btn = state.chapterButtonById.get(state.currentId);
-    if (btn) refreshChapterItemBadges(state.currentId, btn);
-    updateStats();
-  }
-
-  function toggleBookmark(chapterId) {
-    if (state.bookmarks.has(chapterId)) {
-      state.bookmarks.delete(chapterId);
-    } else {
-      state.bookmarks.add(chapterId);
-    }
-    saveBookmarks();
-
-    /* If current filter is Bookmarks, re-render the list */
-    if (state.settings.source === FILTER_BOOKMARK) renderChapterList();
-  }
-
-  function updateBookmarkButton(chapterId) {
-    const isBookmarked = state.bookmarks.has(chapterId);
-    [els.bookmarkBtn, els.navBookmarkBtn].forEach((btn) => {
-      if (!btn) return;
-      btn.setAttribute("aria-pressed", isBookmarked ? "true" : "false");
-      btn.title = isBookmarked ? "Remove bookmark" : "Bookmark this chapter";
-      btn.setAttribute("aria-label", btn.title);
-    });
-  }
-
-  function updateDetailBookmarkBtn(chapterId) {
-    if (!els.detailBookmarkBtn) return;
-    const isBookmarked = state.bookmarks.has(chapterId);
-    els.detailBookmarkBtn.setAttribute(
-      "aria-pressed",
-      isBookmarked ? "true" : "false",
-    );
-    els.detailBookmarkBtn.textContent = isBookmarked
-      ? "Remove bookmark"
-      : "Bookmark";
-  }
-
-  function refreshChapterItemBadges(chapterId, btn) {
-    /* Remove & re-add badge container */
-    const oldBadges = btn.querySelector(".chapter-badges");
-    if (oldBadges) oldBadges.remove();
-
-    const badges = document.createElement("div");
-    badges.className = "chapter-badges";
-
-    if (state.bookmarks.has(chapterId)) {
-      const d = document.createElement("span");
-      d.className = "bookmark-dot";
-      d.title = "Bookmarked";
-      badges.appendChild(d);
-    }
-    if (state.offlineChapters.has(chapterId)) {
-      const d = document.createElement("span");
-      d.className = "offline-dot";
-      d.title = "Available offline";
-      badges.appendChild(d);
-    }
-    const status = getReadStatus(chapterId);
-    const d = document.createElement("span");
-    d.className = `status-dot ${status}`;
-    d.title = statusLabel(status);
-    badges.appendChild(d);
-
-    const header = btn.querySelector(".chapter-item-header");
-    if (header) header.appendChild(badges);
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     READING STATS
-  ───────────────────────────────────────────────────────────── */
-  function updateStats() {
-    if (!els.statCompletedNum || !els.statInProgressNum || !els.statTotalNum)
-      return;
-
-    const total = state.entries.length;
-    let completed = 0;
-    let inProgress = 0;
-
-    for (const entry of state.entries) {
-      const s = getReadStatus(entry.id);
-      if (s === "completed") completed++;
-      if (s === "in-progress") inProgress++;
-    }
-
-    els.statCompletedNum.textContent = completed.toLocaleString();
-    els.statInProgressNum.textContent = inProgress.toLocaleString();
-    els.statTotalNum.textContent = total.toLocaleString();
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     SETTINGS: HYDRATE & APPLY
-  ───────────────────────────────────────────────────────────── */
-  function hydrateSettingsControls() {
-    const s = sanitizeSettings(state.settings);
-    state.settings = s;
-
-    els.themeSelect.value = s.theme;
-    if (els.fontSelect) els.fontSelect.value = s.font;
-    els.fontSizeRange.value = String(s.fontSize);
-    els.lineHeightRange.value = String(s.lineHeight);
-    els.widthRange.value = String(s.width);
-    if (els.autoScrollSpeedRange) {
-      els.autoScrollSpeedRange.value = String(s.autoScrollSpeed);
-    }
-  }
-
-  function applyVisualSettings() {
-    applyTheme();
-    applyTypography();
-    applyFont();
-    applyAutoScrollSettings();
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     READING FONT
-  ───────────────────────────────────────────────────────────── */
-  function applyFont() {
-    const stack = READER_FONTS.get(state.settings.font) || READER_FONTS.get("padauk");
-    document.documentElement.style.setProperty("--reader-font", stack);
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     THEMES
-  ───────────────────────────────────────────────────────────── */
-  function applyTheme() {
-    const theme = state.settings.theme;
-    const resolved = resolveTheme(theme);
-    document.documentElement.setAttribute("data-theme", resolved);
-    updateThemeColor(resolved);
-    updateReaderSurface(resolved);
-  }
-
-  function resolveTheme(theme) {
-    return VALID_THEMES.has(theme) ? theme : defaultSettings.theme;
-  }
-
-  function updateThemeColor(resolved) {
-    const themeColors = {
-      light: "#f4f4ef",
-      eink: "#f4f4ef",
-      "eink-warm": "#f3efe4",
-      "eink-contrast": "#ffffff",
-      "eink-night": "#12130f",
-      dark: "#12130f",
-      sepia: "#f3efe4",
-    };
-    const color = themeColors[resolved] || themeColors.eink;
-    if (els.themeColorMeta) els.themeColorMeta.content = color;
-    try {
-      const existing = document.querySelector(
-        'meta[name="theme-color"]:not(#themeColorMeta)',
-      );
-      if (existing) existing.remove();
-    } catch (_) { }
-  }
-
-  function updateReaderSurface(resolved) {
-    const root = document.documentElement;
-    const isDark = resolved === "dark" || resolved === "eink-night";
-
-    /* Reset to CSS defaults first — only override inline if needed */
-    root.style.removeProperty("--accent");
-    root.style.removeProperty("--accent-soft");
-    root.style.removeProperty("--accent-a");
-    root.style.removeProperty("--accent-b");
-    root.style.removeProperty("--accent-c");
-    root.style.removeProperty("--neon");
-
-    if (els.ambientGlow) {
-      if (isDark) {
-        els.ambientGlow.style.background =
-          "linear-gradient(90deg, color-mix(in srgb, var(--text) 5%, transparent), transparent 22%, transparent 78%, color-mix(in srgb, var(--text) 5%, transparent))";
-        els.ambientGlow.style.opacity = "0.2";
-      } else {
-        els.ambientGlow.style.background =
-          "linear-gradient(90deg, color-mix(in srgb, var(--text) 3%, transparent), transparent 22%, transparent 78%, color-mix(in srgb, var(--text) 3%, transparent))";
-        els.ambientGlow.style.opacity = "0.28";
+  function onScroll() {
+    if (state.scrollRaf !== null) return;
+    state.scrollRaf = requestAnimationFrame(() => {
+      state.scrollRaf = null;
+      const y = getScrollY();
+      const max = maxScroll();
+      const ratio = max > 0 ? clamp(y / max, 0, 1) : 0;
+      /* While a sheet is open the reader can't scroll; any movement (e.g. iOS
+         panning for the search keyboard) isn't reading progress. */
+      if (state.currentId && !state.loading && state.positionReady && !isSheetOpen()) {
+        setChapterProgress(state.currentId, y, ratio);
+        scheduleProgressSave();
       }
-    }
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     TYPOGRAPHY
-  ───────────────────────────────────────────────────────────── */
-  function normalizeFontSize(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return FONT_SIZE_MIN;
-    const stepped = Math.round(n / FONT_SIZE_STEP) * FONT_SIZE_STEP;
-    return clamp(stepped, FONT_SIZE_MIN, FONT_SIZE_MAX);
-  }
-
-  function setFontSize(value) {
-    state.settings.fontSize = normalizeFontSize(value);
-    applyTypography();
-    saveSettings();
-  }
-
-  function applyTypography() {
-    const fontSize = normalizeFontSize(state.settings.fontSize);
-    const lineHeight = clamp(Number(state.settings.lineHeight), 1.35, 2.2);
-    const width = clamp(Number(state.settings.width), 560, 1080);
-
-    state.settings.fontSize = fontSize;
-
-    const root = document.documentElement;
-    root.style.setProperty("--reader-font-size", `${fontSize}px`);
-    root.style.setProperty("--reader-line-height", `${lineHeight}`);
-    root.style.setProperty("--reader-width", `${width}px`);
-
-    els.fontSizeRange.value = String(fontSize);
-    els.fontSizeValue.textContent = `${fontSize}px`;
-    els.lineHeightValue.textContent = lineHeight.toFixed(2);
-    els.widthValue.textContent = `${width}px`;
-
-    updateFontSizeButtons(fontSize);
-  }
-
-  function updateFontSizeButtons(fontSize) {
-    if (els.decreaseFontSizeBtn)
-      els.decreaseFontSizeBtn.disabled = fontSize <= FONT_SIZE_MIN;
-    if (els.increaseFontSizeBtn)
-      els.increaseFontSizeBtn.disabled = fontSize >= FONT_SIZE_MAX;
-  }
-
-  function normalizeAutoScrollSpeed(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return AUTO_SCROLL_SPEED_DEFAULT;
-    return clamp(
-      Math.round(n / 4) * 4,
-      AUTO_SCROLL_SPEED_MIN,
-      AUTO_SCROLL_SPEED_MAX,
-    );
-  }
-
-  function applyAutoScrollSettings() {
-    const speed = normalizeAutoScrollSpeed(state.settings.autoScrollSpeed);
-    state.settings.autoScrollSpeed = speed;
-    if (els.autoScrollSpeedRange) els.autoScrollSpeedRange.value = String(speed);
-    if (els.autoScrollSpeedValue) els.autoScrollSpeedValue.textContent = `${speed} px/s`;
-    if (els.autoScrollSpeedPill) els.autoScrollSpeedPill.textContent = `${speed} px/s`;
-    updateAutoScrollUI();
-  }
-
-  function normalizeTheme(value) {
-    return VALID_THEMES.has(value) ? value : defaultSettings.theme;
-  }
-
-  function normalizeFont(value) {
-    return READER_FONTS.has(value) ? value : defaultSettings.font;
-  }
-
-  function sanitizeSettings(raw) {
-    const src = raw && typeof raw === "object" ? raw : {};
-    return {
-      theme: normalizeTheme(src.theme),
-      fontSize: normalizeFontSize(src.fontSize),
-      lineHeight: clamp(Number(src.lineHeight), 1.35, 2.2),
-      width: clamp(Number(src.width), 560, 1080),
-      autoScrollSpeed: normalizeAutoScrollSpeed(src.autoScrollSpeed),
-      source: asNonEmpty(src.source) || FILTER_ALL,
-      font: normalizeFont(src.font),
-    };
-  }
-
-  function saveSettings() {
-    state.settings = sanitizeSettings(state.settings);
-    setStorageItem(SETTINGS_KEY, JSON.stringify(state.settings));
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     SCROLL / PROGRESS
-  ───────────────────────────────────────────────────────────── */
-  function toggleAutoScroll(force) {
-    const next = typeof force === "boolean" ? force : !state.autoScrollActive;
-    if (next) startAutoScroll();
-    else stopAutoScroll();
-  }
-
-  function startAutoScroll() {
-    if (!state.currentId || state.isLoadingChapter || !els.contentStage) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const maxTop = getReaderMaxScrollTop();
-    if (maxTop <= 0 || els.contentStage.scrollTop >= maxTop - 1) return;
-
-    state.autoScrollActive = true;
-    state.autoScrollLastTs = 0;
-    state.autoScrollTop = Math.max(
-      state.autoScrollFallbackTop,
-      els.contentStage.scrollTop,
-    );
-    els.contentStage.style.scrollBehavior = "auto";
-    setChromeVisible(false);
-    updateAutoScrollUI();
-    if (state.autoScrollRaf === null) {
-      state.autoScrollRaf = requestAnimationFrame(stepAutoScroll);
-    }
-  }
-
-  function stopAutoScroll() {
-    state.autoScrollActive = false;
-    state.autoScrollLastTs = 0;
-    state.autoScrollFallbackTop = Math.max(
-      state.autoScrollFallbackTop,
-      state.autoScrollTop,
-    );
-    if (state.autoScrollRaf !== null) {
-      cancelAnimationFrame(state.autoScrollRaf);
-      state.autoScrollRaf = null;
-    }
-    state.autoScrollProgrammatic = false;
-    els.contentStage.style.removeProperty("scroll-behavior");
-    updateAutoScrollUI();
-  }
-
-  function stopAutoScrollForUserInput() {
-    if (!state.autoScrollActive || state.autoScrollProgrammatic) return;
-    stopAutoScroll();
-  }
-
-  function stepAutoScroll(ts) {
-    if (!state.autoScrollActive || !els.contentStage) {
-      state.autoScrollRaf = null;
-      return;
-    }
-
-    const maxTop = getReaderMaxScrollTop();
-    const current = Math.max(
-      state.autoScrollFallbackTop,
-      els.contentStage.scrollTop,
-    );
-    if (maxTop <= 0 || current >= maxTop - 1) {
-      stopAutoScroll();
-      return;
-    }
-
-    if (!state.autoScrollLastTs) state.autoScrollLastTs = ts;
-    const elapsed = Math.min(64, Math.max(0, ts - state.autoScrollLastTs));
-    state.autoScrollLastTs = ts;
-    const distance =
-      (normalizeAutoScrollSpeed(state.settings.autoScrollSpeed) * elapsed) /
-      1000;
-    state.autoScrollTop = Math.max(state.autoScrollTop, current) + distance;
-    const nextTop = Math.min(maxTop, state.autoScrollTop);
-
-    state.autoScrollProgrammatic = true;
-    els.contentStage.scrollTop = nextTop;
-    if (els.contentStage.scrollTop < nextTop - 1) {
-      state.autoScrollFallbackTop = nextTop;
-      els.content.style.transform = `translate3d(0, -${nextTop}px, 0)`;
-      els.content.style.willChange = "transform";
-      syncAutoScrollProgress(nextTop, maxTop);
-    } else {
-      state.autoScrollFallbackTop = 0;
-      clearAutoScrollFallback();
-    }
-    requestAnimationFrame(() => {
-      state.autoScrollProgrammatic = false;
-    });
-    state.autoScrollRaf = requestAnimationFrame(stepAutoScroll);
-  }
-
-  function syncAutoScrollProgress(scrollTop, maxTop) {
-    if (!state.currentId || maxTop <= 0) return;
-    const ratio = clamp(Number(scrollTop) / maxTop, 0, 1);
-    setChapterProgress(state.currentId, scrollTop, ratio, ratio * 100);
-    scheduleProgressSave();
-    applyProgressBar(ratio * 100);
-  }
-
-  function clearAutoScrollFallback() {
-    if (!els.content) return;
-    els.content.style.removeProperty("transform");
-    els.content.style.removeProperty("will-change");
-  }
-
-  function getReaderMaxScrollTop() {
-    if (!els.contentStage) return 0;
-    return Math.max(
-      0,
-      els.contentStage.scrollHeight - els.contentStage.clientHeight,
-    );
-  }
-
-  function updateAutoScrollUI() {
-    const active = state.autoScrollActive;
-    const label = active ? "Pause auto scroll" : "Start auto scroll";
-    const visible = Boolean(state.currentId);
-    const controls = [els.autoScrollToolbarBtn, els.autoScrollToggleBtn];
-
-    if (els.appShell) {
-      els.appShell.classList.toggle("auto-scroll-active", active);
-    }
-    if (els.autoScrollControl) {
-      els.autoScrollControl.classList.toggle("is-hidden", !visible);
-    }
-    if (els.autoScrollLabel) {
-      els.autoScrollLabel.textContent = active ? "Scrolling" : "Auto";
-    }
-
-    controls.forEach((btn) => {
-      if (!btn) return;
-      btn.setAttribute("aria-pressed", active ? "true" : "false");
-      btn.setAttribute("aria-label", label);
-      btn.title = label;
-      btn.disabled = !visible || state.isLoadingChapter;
+      updateProgressUI(ratio);
+      updateChromeOnScroll(y, max);
     });
   }
 
-  function handleReaderScroll() {
-    const scrollTop = els.contentStage.scrollTop;
-
-    if (state.currentId) {
-      const maxTop = Math.max(
-        0,
-        els.contentStage.scrollHeight - els.contentStage.clientHeight,
-      );
-      const ratio = maxTop > 0 ? scrollTop / maxTop : 0;
-      const pct = ratio * 100;
-      setChapterProgress(state.currentId, scrollTop, ratio, pct);
-      scheduleProgressSave();
-      updateReadProgressFromScroll();
-
-      /* Update progress strip in list */
-      const btn = state.chapterButtonById.get(state.currentId);
-      if (btn) {
-        const fill = btn.querySelector(".chapter-progress-fill");
-        if (fill) fill.style.width = `${clamp(Math.round(pct), 0, 100)}%`;
-      }
-    }
-
-    scheduleScrollToTopButtonUpdate(Math.max(scrollTop, getWindowScrollTop()));
-    handleMobileChromeAutoHide(scrollTop);
+  function onResize() {
+    const width = window.innerWidth;
+    if (width === state.lastWidth) return;
+    state.lastWidth = width;
+    /* Re-flowed text: keep the reader at the same relative place. */
+    if (!state.currentId || state.loading) return;
+    const ratio = getChapterProgress(state.currentId).ratio;
+    requestAnimationFrame(() => scrollToY(ratio * maxScroll()));
   }
 
-  function handleWindowScroll() {
-    scheduleScrollToTopButtonUpdate(
-      Math.max(getWindowScrollTop(), els.contentStage.scrollTop),
-    );
+  function updateProgressUI(ratio) {
+    const r = clamp(ratio, 0, 1);
+    els.progressLineFill.style.transform = `scaleX(${r})`;
+    if (!state.scrubbing) els.scrubber.value = String(Math.round(r * 1000));
+    els.scrubber.style.setProperty("--fill", `${r * 100}%`);
+    const pct = Math.round(r * 100);
+    if (pct !== state.lastPct) {
+      state.lastPct = pct;
+      els.chapterPercent.textContent = `${pct}%`;
+      els.scrubber.setAttribute("aria-valuetext", `${pct}% of chapter`);
+    }
   }
 
-  function handleMobileChromeAutoHide(scrollTop) {
-    if (!MOBILE_QUERY.matches) {
-      state.lastContentScrollTop = Math.max(0, Number(scrollTop) || 0);
-      return;
-    }
+  function onScrub() {
+    state.scrubbing = true;
+    const r = clamp(Number(els.scrubber.value) / 1000, 0, 1);
+    els.scrubber.style.setProperty("--fill", `${r * 100}%`);
+    state.userScrolled = true;
+    scrollToY(r * maxScroll());
+    setChromeVisible(true);
+  }
 
-    const current = Math.max(0, Number(scrollTop) || 0);
-    const previous = Math.max(0, Number(state.lastContentScrollTop) || 0);
-    state.lastContentScrollTop = current;
+  function updateChromeOnScroll(y, max) {
+    const prev = state.lastY;
+    state.lastY = y;
+    if (!MQ_AUTOHIDE.matches || isSheetOpen() || state.scrubbing) return;
 
-    if (isSidebarOpen() || state.settingsOpen || isBookDetailOpen()) {
-      if (!state.chromeVisible) setChromeVisible(true);
-      return;
-    }
-
-    if (current <= 18) {
-      if (!state.chromeVisible) setChromeVisible(true);
-      return;
-    }
-
-    if (state.autoScrollActive) {
+    if (state.auto.active) {
       if (state.chromeVisible) setChromeVisible(false);
       return;
     }
-
-    const delta = current - previous;
-    if (Math.abs(delta) < 7) return;
-
-    if (delta > 0 && state.chromeVisible) setChromeVisible(false);
-    if (delta < 0 && !state.chromeVisible) setChromeVisible(true);
-  }
-
-  function updateReadProgressFromScroll() {
-    if (!state.currentId) {
-      applyProgressBar(0);
+    if (y < 48 || max - y < 120) {
+      if (!state.chromeVisible) setChromeVisible(true);
+      state.scrollAcc = 0;
       return;
     }
-    const max = Math.max(
-      0,
-      els.contentStage.scrollHeight - els.contentStage.clientHeight,
+    if (performance.now() < state.ignoreChromeScrollUntil) return;
+
+    const delta = y - prev;
+    if (!delta) return;
+    if (Math.sign(delta) !== Math.sign(state.scrollAcc)) state.scrollAcc = 0;
+    state.scrollAcc += delta;
+    if (state.scrollAcc > 28 && state.chromeVisible) setChromeVisible(false);
+    else if (state.scrollAcc < -64 && !state.chromeVisible) setChromeVisible(true);
+  }
+
+  function setChromeVisible(visible) {
+    state.chromeVisible = Boolean(visible);
+    state.scrollAcc = 0;
+    document.body.classList.toggle("chrome-hidden", !state.chromeVisible);
+  }
+
+  function handleReaderTap(e) {
+    if (!MQ_AUTOHIDE.matches) return;
+    if (performance.now() < state.ignoreTapUntil) return;
+    if (!(e.target instanceof Element)) return;
+    if (e.target.closest("a, button, input, textarea, select, label, summary, [role='button']")) return;
+    const selection = window.getSelection ? String(window.getSelection() || "").trim() : "";
+    if (selection) return;
+    setChromeVisible(!state.chromeVisible);
+  }
+
+  function bindSwipeNavigation() {
+    const target = els.reader;
+    target.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 1 || isSheetOpen()) {
+          state.swipe = null;
+          return;
+        }
+        const t = e.touches[0];
+        /* Leave screen edges to the browser's own back/forward swipe. */
+        if (t.clientX < 28 || t.clientX > window.innerWidth - 28) {
+          state.swipe = null;
+          return;
+        }
+        state.swipe = { x: t.clientX, y: t.clientY, t: performance.now() };
+      },
+      { passive: true },
     );
-    if (max === 0) {
-      applyProgressBar(0);
-      return;
+    target.addEventListener(
+      "touchmove",
+      (e) => {
+        const s = state.swipe;
+        if (!s) return;
+        const t = e.touches[0];
+        if (Math.abs(t.clientY - s.y) > 36) state.swipe = null;
+      },
+      { passive: true },
+    );
+    target.addEventListener(
+      "touchend",
+      (e) => {
+        const s = state.swipe;
+        state.swipe = null;
+        if (!s || !e.changedTouches.length) return;
+        const t = e.changedTouches[0];
+        const dx = t.clientX - s.x;
+        const dy = t.clientY - s.y;
+        const zoomed = window.visualViewport && window.visualViewport.scale > 1.01;
+        const fast = performance.now() - s.t < 650;
+        if (
+          !zoomed &&
+          fast &&
+          Math.abs(dx) > Math.max(90, window.innerWidth * 0.3) &&
+          Math.abs(dy) < 36 &&
+          Math.abs(dx) > Math.abs(dy) * 3
+        ) {
+          state.ignoreTapUntil = performance.now() + 450;
+          goSibling(dx < 0 ? 1 : -1);
+        }
+      },
+      { passive: true },
+    );
+    target.addEventListener("touchcancel", () => (state.swipe = null), { passive: true });
+  }
+
+  /* Keep the paragraph you're reading in place when text re-flows. */
+  function preserveReadingPosition(mutate) {
+    const anchor = captureAnchor();
+    mutate();
+    if (!anchor) return;
+    const r = anchor.el.getBoundingClientRect();
+    scrollToY(getScrollY() + r.top + anchor.frac * r.height - anchor.offset);
+    /* Usually runs with the settings sheet open, where scrolls aren't saved. */
+    setChapterProgress(state.currentId, getScrollY(), currentRatio());
+    scheduleProgressSave();
+  }
+
+  function captureAnchor() {
+    if (!state.currentId || state.loading || !state.positionReady) return null;
+    const offset = state.chromeVisible ? els.topbar.getBoundingClientRect().bottom + 8 : 8;
+    for (const el of els.chapterBody.children) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > offset) {
+        return { el, offset, frac: r.height ? clamp((offset - r.top) / r.height, 0, 1) : 0 };
+      }
     }
-    const pct = (els.contentStage.scrollTop / max) * 100;
-    applyProgressBar(pct);
+    return null;
   }
 
-  function applyProgressBar(pct) {
-    const value = clamp(Number(pct), 0, 100);
-    state.readProgress = value;
-    if (els.readProgressFill) els.readProgressFill.style.width = `${value}%`;
-    applyProgressGlow(value / 100);
-  }
-
-  function applyProgressGlow(ratio) {
-    if (els.ambientGlow) {
-      els.ambientGlow.style.opacity = `${0.18 + clamp(ratio, 0, 1) * 0.28}`;
-    }
-  }
-
-  /* ─────────────────────────────────────────────────────────────
+  /* ═════════════════════════════════════════════════════════════
      PROGRESS STORAGE
-  ───────────────────────────────────────────────────────────── */
-  function setChapterProgress(chapterId, scroll, ratio, percent) {
-    const s = Math.max(0, Number(scroll) || 0);
+     { [id]: { scroll, ratio, percent, done? } } — same shape as before,
+     plus a sticky `done` flag so finished chapters stay finished.
+  ═════════════════════════════════════════════════════════════ */
+  function setChapterProgress(id, scroll, ratio) {
     const r = clamp(Number(ratio) || 0, 0, 1);
-    const p = clamp(Number(percent) || 0, 0, 100);
-    const existing = state.progress[chapterId];
-    if (existing && typeof existing === "object") {
-      existing.scroll = s;
-      existing.ratio = r;
-      existing.percent = p;
-    } else {
-      state.progress[chapterId] = { scroll: s, ratio: r, percent: p };
-    }
+    const prev = state.progress[id];
+    const wasDone =
+      prev && typeof prev === "object" && (prev.done === true || Number(prev.percent) >= DONE_RATIO * 100);
+    state.progress[id] = {
+      scroll: Math.max(0, Math.round(Number(scroll) || 0)),
+      ratio: Math.round(r * 10000) / 10000,
+      percent: Math.round(r * 1000) / 10,
+      done: Boolean(wasDone || r >= DONE_RATIO),
+    };
   }
 
-  function getChapterProgress(chapterId) {
-    const raw = state.progress[chapterId];
+  function getChapterProgress(id) {
+    const raw = state.progress[id];
     if (raw && typeof raw === "object") {
+      const percent = clamp(Number(raw.percent) || 0, 0, 100);
       return {
         scroll: Math.max(0, Number(raw.scroll) || 0),
-        ratio: clamp(Number(raw.ratio) || 0, 0, 1),
-        percent: clamp(Number(raw.percent) || 0, 0, 100),
+        ratio: clamp(Number(raw.ratio) || percent / 100 || 0, 0, 1),
+        percent,
+        done: raw.done === true || percent >= DONE_RATIO * 100,
       };
     }
-    /* Legacy: plain number */
-    const legacyScroll = Math.max(0, Number(raw) || 0);
-    return { scroll: legacyScroll, ratio: 0, percent: 0 };
+    return { scroll: Math.max(0, Number(raw) || 0), ratio: 0, percent: 0, done: false };
   }
 
-  function restoreChapterProgress(chapterId) {
-    const snap = getChapterProgress(chapterId);
-    const maxTop = Math.max(
-      0,
-      els.contentStage.scrollHeight - els.contentStage.clientHeight,
-    );
-    const top = clamp(snap.scroll, 0, maxTop);
-    els.contentStage.scrollTop = top;
-    return top > 0;
+  function getReadStatus(id) {
+    const p = getChapterProgress(id);
+    if (p.done) return "done";
+    if (p.percent > 2) return "reading";
+    return "unread";
   }
 
-  function persistCurrentProgress() {
-    if (!state.currentId) return;
-    const maxTop = Math.max(
-      0,
-      els.contentStage.scrollHeight - els.contentStage.clientHeight,
-    );
-    const scroll = Math.max(0, els.contentStage.scrollTop);
-    const ratio = maxTop > 0 ? scroll / maxTop : 0;
-    setChapterProgress(state.currentId, scroll, ratio, ratio * 100);
-    scheduleProgressSave();
+  function persistProgressNow() {
+    if (!state.currentId || state.loading || !state.positionReady || isSheetOpen()) return;
+    setChapterProgress(state.currentId, getScrollY(), currentRatio());
   }
 
   function scheduleProgressSave() {
     if (state.saveTimer) return;
-    state.saveTimer = window.setTimeout(() => {
+    state.saveTimer = setTimeout(() => {
       state.saveTimer = null;
       setStorageItem(PROGRESS_KEY, JSON.stringify(state.progress));
     }, 400);
@@ -2491,321 +1375,1077 @@
   }
 
   function readProgress() {
-    const raw = readJSONWithLegacy(PROGRESS_KEY, LEGACY_PROGRESS_KEY, {});
-    return raw && typeof raw === "object" ? raw : {};
+    const raw = readJSONWithLegacy(PROGRESS_KEY, LEGACY_PROGRESS_KEY);
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   }
 
-  /* ─────────────────────────────────────────────────────────────
-     OFFLINE CHAPTERS STORAGE
-  ───────────────────────────────────────────────────────────── */
-  function loadOfflineChapters() {
-    try {
-      const raw = getStorageItem(OFFLINE_CHAPTERS_KEY);
-      if (!raw) return new Set();
-      const arr = JSON.parse(raw);
-      return new Set(Array.isArray(arr) ? arr : []);
-    } catch (_) {
-      return new Set();
-    }
+  /* ═════════════════════════════════════════════════════════════
+     AUTO-SCROLL
+  ═════════════════════════════════════════════════════════════ */
+  function toggleAutoScroll() {
+    if (state.auto.active) {
+      stopAutoScroll();
+      setChromeVisible(true);
+    } else startAutoScroll();
   }
 
-  function saveOfflineChapters() {
-    setStorageItem(
-      OFFLINE_CHAPTERS_KEY,
-      JSON.stringify([...state.offlineChapters]),
-    );
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     SCROLL-TO-TOP BUTTON
-  ───────────────────────────────────────────────────────────── */
-  function scheduleScrollToTopButtonUpdate(scrollTop) {
-    state.pendingScrollTop = Math.max(0, Number(scrollTop) || 0);
-    if (state.scrollButtonRaf !== null) return;
-    state.scrollButtonRaf = requestAnimationFrame(() => {
-      state.scrollButtonRaf = null;
-      updateScrollToTopButton(state.pendingScrollTop);
-    });
-  }
-
-  function updateScrollToTopButton(scrollTop) {
-    if (!els.scrollToTopBtn) return;
-    const shouldShow = scrollTop > SCROLL_SHOW_THRESHOLD;
-    if (shouldShow === state.scrollToTopVisible) return;
-    state.scrollToTopVisible = shouldShow;
-    els.scrollToTopBtn.classList.toggle("is-hidden", !shouldShow);
-    if (shouldShow) {
-      els.scrollToTopBtn.removeAttribute("tabindex");
-      els.scrollToTopBtn.removeAttribute("aria-hidden");
-    } else {
-      els.scrollToTopBtn.setAttribute("tabindex", "-1");
-      els.scrollToTopBtn.setAttribute("aria-hidden", "true");
-    }
-  }
-
-  function scrollToTop() {
-    state.autoScrollFallbackTop = 0;
-    clearAutoScrollFallback();
-    try {
-      els.contentStage.scrollTo({ top: 0, behavior: "smooth" });
-    } catch (_) {
-      els.contentStage.scrollTop = 0;
-    }
-    try {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    } catch (_) {
-      window.scrollTo(0, 0);
-    }
-    if (state.scrollButtonRaf !== null) {
-      cancelAnimationFrame(state.scrollButtonRaf);
-      state.scrollButtonRaf = null;
-    }
-    state.pendingScrollTop = 0;
-    updateScrollToTopButton(0);
-    if (MOBILE_QUERY.matches && !state.chromeVisible) setChromeVisible(true);
-  }
-
-  function getWindowScrollTop() {
-    return window.scrollY || document.documentElement.scrollTop || 0;
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     DETAIL SHEET
-  ───────────────────────────────────────────────────────────── */
-  function isBookDetailOpen() {
-    return Boolean(
-      els.bookDetailSheet && els.bookDetailSheet.dataset.open === "true",
-    );
-  }
-
-  function openBookDetailSheet(chapterId) {
-    const entry = state.entriesById.get(chapterId);
-    if (!entry || !els.bookDetailSheet) return;
-
-    state.detailChapterId = chapterId;
-    if (els.bookDetailTitle) els.bookDetailTitle.textContent = entry.title;
-    if (els.bookDetailPath) els.bookDetailPath.textContent = entry.path;
-    if (els.bookDetailSource)
-      els.bookDetailSource.textContent = `${entry.sourceLabel} / ${entry.group || "root"}`;
-    if (els.bookDetailExcerpt)
-      els.bookDetailExcerpt.textContent = makeEntryExcerpt(entry);
-
-    updateDetailBookmarkBtn(chapterId);
-    els.bookDetailSheet.setAttribute("data-open", "true");
-    els.bookDetailSheet.removeAttribute("hidden");
-    els.bookDetailSheet.removeAttribute("aria-hidden");
-    els.bookDetailSheet.removeAttribute("inert");
-    requestAnimationFrame(() => focusElement(els.bookDetailSheet));
-    cancelLongPress();
-  }
-
-  function closeBookDetailSheet() {
-    if (!els.bookDetailSheet) return;
-    state.detailChapterId = null;
-    els.bookDetailSheet.removeAttribute("data-open");
-    els.bookDetailSheet.dataset.open = "false";
-    els.bookDetailSheet.setAttribute("aria-hidden", "true");
-    els.bookDetailSheet.setAttribute("inert", "");
-    els.bookDetailSheet.setAttribute("hidden", "");
-  }
-
-  function makeEntryExcerpt(entry) {
-    return `Open ${entry.title} to start reading. Source: ${entry.sourceLabel}. Location: ${entry.path.replace(/\.md$/i, "").replace(/[_-]+/g, " ")}.`;
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     READER GESTURES
-  ───────────────────────────────────────────────────────────── */
-  function bindReaderGestures() {
-    bindEdgeSwipeNavigation();
-  }
-
-  function animateReaderTransition() {
-    if (!els.content) return;
-    els.content.classList.remove("reader-transition-enter");
-    void els.content.offsetWidth;
-    els.content.classList.add("reader-transition-enter");
-    els.content.addEventListener(
-      "animationend",
-      () => {
-        els.content.classList.remove("reader-transition-enter");
-      },
-      { once: true },
-    );
-  }
-
-  function bindEdgeSwipeNavigation() {
-    const container = els.contentStage || els.readerPanel;
-    if (!container) return;
-    const getSwipeThreshold = () =>
-      Math.min(220, Math.max(118, window.innerWidth * 0.32));
-    const verticalCancelDistance = 42;
-    const verticalFinalizeLimit = 48;
-    const verticalCancelRatio = 1.9;
-    const dominanceRatio = 2.25;
-
-    const resetSwipe = () => {
-      state.pageSwipeState = null;
-    };
-
-    container.addEventListener("pointerdown", (e) => {
-      if (
-        isBookDetailOpen() ||
-        isSidebarOpen() ||
-        state.settingsOpen ||
-        (e.pointerType === "mouse" && e.button !== 0) ||
-        e.button === 1
-      )
-        return;
-      if (
-        e.target instanceof Element &&
-        e.target.closest(
-          "a, button, input, textarea, select, label, summary, [role='button']",
-        )
-      )
-        return;
-      const x = e.clientX,
-        y = e.clientY;
-      state.pageSwipeState = {
-        pointerId: e.pointerId,
-        startX: x,
-        startY: y,
-        lastX: x,
-        lastY: y,
-        active: true,
-      };
-    });
-
-    container.addEventListener("pointermove", (e) => {
-      const s = state.pageSwipeState;
-      if (!s || !s.active || s.pointerId !== e.pointerId) return;
-      const dx = e.clientX - s.startX,
-        dy = e.clientY - s.startY;
-      s.lastX = e.clientX;
-      s.lastY = e.clientY;
-      if (
-        Math.abs(dy) > verticalCancelDistance &&
-        Math.abs(dy) > Math.abs(dx) / verticalCancelRatio
-      ) {
-        resetSwipe();
-      }
-    });
-
-    const finalize = (e) => {
-      const s = state.pageSwipeState;
-      if (!s || s.pointerId !== e.pointerId) return;
-      const dx = e.clientX - s.startX;
-      const dy = e.clientY - s.startY;
-      const swipeThreshold = getSwipeThreshold();
-      const isHorizontal =
-        Math.abs(dx) >= swipeThreshold &&
-        Math.abs(dy) <= verticalFinalizeLimit &&
-        Math.abs(dx) > Math.abs(dy) * dominanceRatio;
-      if (isHorizontal) {
-        e.preventDefault();
-        state.ignoreNextReaderTapUntil = Date.now() + 450;
-        stopAutoScroll();
-        moveToSibling(dx < 0 ? 1 : -1);
-      }
-      resetSwipe();
-    };
-
-    container.addEventListener("pointerup", finalize);
-    container.addEventListener("pointercancel", resetSwipe);
-    container.addEventListener("pointerleave", (e) => {
-      if (
-        state.pageSwipeState &&
-        state.pageSwipeState.pointerId === e.pointerId
-      )
-        resetSwipe();
-    });
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     RIPPLE EFFECT
-  ───────────────────────────────────────────────────────────── */
-  function bindRippleOnButtons() {
-    document.addEventListener("pointerdown", (e) => {
-      if (isBookDetailOpen()) return;
-      const target =
-        e.target instanceof Element
-          ? e.target.closest(".icon-btn, .filter-chip, .chapter-item")
-          : null;
-      if (!target) return;
-      if (e.button !== undefined && e.button > 0) return;
-      createRipple(target, e);
-    });
-  }
-
-  function createRipple(target, e) {
-    if (!target || typeof target.closest !== "function") return;
-    const rect = target.getBoundingClientRect();
-    const ripple = document.createElement("span");
-    ripple.className = "ripple-layer";
-    ripple.style.left = `${e.clientX - rect.left}px`;
-    ripple.style.top = `${e.clientY - rect.top}px`;
-    target.appendChild(ripple);
-    ripple.addEventListener("animationend", () => ripple.remove(), {
-      once: true,
-    });
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     LONG-PRESS DETAIL SHEET
-  ───────────────────────────────────────────────────────────── */
-  function handleChapterListPointerStart(e) {
-    if (
-      (e.pointerType && e.pointerType !== "touch" && e.pointerType !== "pen") ||
-      e.button > 0 ||
-      !e.isPrimary
-    )
+  function startAutoScroll() {
+    if (!state.currentId || state.loading) return;
+    const max = maxScroll();
+    if (max <= 0 || getScrollY() >= max - 2) {
+      showToast("You’re at the end of this chapter.", { duration: 2000 });
       return;
-    const btn =
-      e.target instanceof Element
-        ? e.target.closest("button.chapter-item[data-chapter-id]")
-        : null;
-    if (!btn || isBookDetailOpen()) return;
-    const id = btn.dataset.chapterId;
-    if (!id) return;
+    }
+    state.auto.active = true;
+    state.auto.lastTs = 0;
+    state.auto.top = getScrollY();
+    setChromeVisible(false);
+    updateAutoScrollUI();
+    requestWakeLock();
+    state.auto.raf = requestAnimationFrame(stepAutoScroll);
+  }
 
-    state.pressState = {
-      chapterId: id,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      timer: setTimeout(() => {
-        state.ignoreNextChapterClickUntil = Date.now() + 650;
-        openBookDetailSheet(id);
-      }, 520),
+  function stopAutoScroll() {
+    if (!state.auto.active && state.auto.raf === null) return;
+    state.auto.active = false;
+    if (state.auto.raf !== null) cancelAnimationFrame(state.auto.raf);
+    state.auto.raf = null;
+    releaseWakeLock();
+    updateAutoScrollUI();
+    /* Desktop has no tap-to-show gesture, so bring the bars straight back. */
+    if (!MQ_AUTOHIDE.matches) setChromeVisible(true);
+  }
+
+  function stepAutoScroll(ts) {
+    if (!state.auto.active) {
+      state.auto.raf = null;
+      return;
+    }
+    const max = maxScroll();
+    const current = getScrollY();
+    if (Math.abs(current - state.auto.top) > 6) state.auto.top = current;
+    if (current >= max - 1) {
+      stopAutoScroll();
+      setChromeVisible(true);
+      return;
+    }
+    const dt = state.auto.lastTs ? Math.min(64, Math.max(0, ts - state.auto.lastTs)) : 16;
+    state.auto.lastTs = ts;
+    state.auto.top = Math.min(max, state.auto.top + (state.settings.autoScrollSpeed * dt) / 1000);
+    window.scrollTo(0, state.auto.top);
+    state.auto.raf = requestAnimationFrame(stepAutoScroll);
+  }
+
+  function changeSpeed(direction) {
+    state.settings.autoScrollSpeed = normalizeSpeed(state.settings.autoScrollSpeed + direction * SPEED_STEP);
+    saveSettings();
+    updateAutoScrollUI();
+  }
+
+  function updateAutoScrollUI() {
+    const active = state.auto.active;
+    const label = active ? "Pause auto-scroll" : "Start auto-scroll";
+    els.autoScrollBtn.setAttribute("aria-pressed", active ? "true" : "false");
+    els.autoScrollBtn.setAttribute("aria-label", label);
+    els.autoScrollBtn.title = label;
+    els.autoScrollBtn.disabled = !state.currentId || state.loading;
+    els.autoScrollPill.hidden = !active;
+
+    const speed = state.settings.autoScrollSpeed;
+    els.autoSpeedPill.textContent = String(speed);
+    els.speedValue.textContent = String(speed);
+    els.speedDownBtn.disabled = speed <= SPEED_MIN;
+    els.speedUpBtn.disabled = speed >= SPEED_MAX;
+    els.autoSlowerBtn.disabled = speed <= SPEED_MIN;
+    els.autoFasterBtn.disabled = speed >= SPEED_MAX;
+  }
+
+  async function requestWakeLock() {
+    if (!("wakeLock" in navigator) || state.auto.wakeLock || state.auto.wakeLockPending) return;
+    state.auto.wakeLockPending = true;
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      /* Auto-scroll may have stopped while the request was pending. */
+      if (!state.auto.active) {
+        lock.release().catch(() => { });
+        return;
+      }
+      state.auto.wakeLock = lock;
+      lock.addEventListener("release", () => {
+        if (state.auto.wakeLock === lock) state.auto.wakeLock = null;
+      });
+    } catch (_) {
+      state.auto.wakeLock = null;
+    } finally {
+      state.auto.wakeLockPending = false;
+    }
+  }
+
+  function releaseWakeLock() {
+    const lock = state.auto.wakeLock;
+    state.auto.wakeLock = null;
+    if (lock) lock.release().catch(() => { });
+  }
+
+  /* ═════════════════════════════════════════════════════════════
+     SHEETS (native <dialog> with slide animation)
+  ═════════════════════════════════════════════════════════════ */
+  function isSheetOpen() {
+    return els.libraryDialog.open || els.settingsDialog.open;
+  }
+
+  function openSheet(dlg) {
+    if (!dlg || dlg.open) return;
+    for (const other of [els.libraryDialog, els.settingsDialog]) {
+      if (other !== dlg && other.open) closeSheet(other, { instant: true });
+    }
+    stopAutoScroll();
+    const gen = (state.sheetGen.get(dlg) || 0) + 1;
+    state.sheetGen.set(dlg, gen);
+    state.returnFocus.set(dlg, document.activeElement);
+    if (dlg === els.settingsDialog) syncSettingsUI();
+    dlg.classList.remove("is-closing");
+    try {
+      dlg.showModal();
+    } catch (_) {
+      dlg.setAttribute("open", "");
+    }
+    const panel = dlg.querySelector(".sheet-panel");
+    if (panel) panel.style.removeProperty("transform");
+    dlg.scrollTop = 0; /* older engines without overflow:clip may have scrolled to the autofocused button */
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        /* Closed (e.g. Esc) before the first frames: don't mark it open. */
+        if (!dlg.open || state.sheetGen.get(dlg) !== gen || dlg.classList.contains("is-closing")) return;
+        dlg.scrollTop = 0;
+        dlg.classList.add("is-open");
+      }),
+    );
+  }
+
+  function closeSheet(dlg, opts = {}) {
+    if (!dlg || !dlg.open || dlg.classList.contains("is-closing")) return;
+    const gen = state.sheetGen.get(dlg);
+    const panel = dlg.querySelector(".sheet-panel");
+    dlg.classList.remove("is-open");
+    dlg.classList.add("is-closing");
+    if (panel) panel.style.removeProperty("transform");
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (panel) panel.removeEventListener("transitionend", onEnd);
+      if (state.sheetGen.get(dlg) !== gen) return; /* reopened meanwhile */
+      dlg.classList.remove("is-closing");
+      if (typeof dlg.close === "function") dlg.close();
+      else dlg.removeAttribute("open");
+      const back = state.returnFocus.get(dlg);
+      state.returnFocus.delete(dlg);
+      if (back && document.contains(back)) focusNoScroll(back);
     };
-    btn.addEventListener("pointerleave", cancelLongPress, { once: true });
+    const onEnd = (e) => {
+      if (e.target === panel) finish();
+    };
+    const instant =
+      opts.instant || MQ_REDUCED.matches || document.documentElement.getAttribute("data-theme") === "eink";
+    if (instant || !panel) {
+      finish();
+      return;
+    }
+    panel.addEventListener("transitionend", onEnd);
+    setTimeout(finish, 420);
   }
 
-  function handleChapterListPointerMove(e) {
-    const ps = state.pressState;
-    if (!ps || ps.pointerId !== e.pointerId) return;
-    if (
-      Math.abs(e.clientX - ps.startX) > 8 ||
-      Math.abs(e.clientY - ps.startY) > 8
-    )
-      cancelLongPress();
+  /* Drag the grabber / header down to dismiss (phones). */
+  function bindSheetDrag(dlg) {
+    const panel = dlg.querySelector(".sheet-panel");
+    const handles = dlg.querySelectorAll(".sheet-grabber, .library-head, .settings-head");
+    let start = null;
+    const isBottomSheet = () => window.matchMedia("(max-width: 899px)").matches;
+
+    handles.forEach((h) => {
+      h.addEventListener(
+        "touchstart",
+        (e) => {
+          if (!isBottomSheet() || e.touches.length !== 1) return;
+          if (e.target instanceof Element && e.target.closest("button")) return;
+          start = { y: e.touches[0].clientY, dy: 0 };
+          panel.style.transition = "none";
+        },
+        { passive: true },
+      );
+      h.addEventListener(
+        "touchmove",
+        (e) => {
+          if (!start) return;
+          start.dy = Math.max(0, e.touches[0].clientY - start.y);
+          panel.style.transform = `translateY(${start.dy}px)`;
+        },
+        { passive: true },
+      );
+      const end = () => {
+        if (!start) return;
+        const dy = start.dy;
+        start = null;
+        panel.style.removeProperty("transition");
+        if (dy > 90) closeSheet(dlg);
+        else panel.style.removeProperty("transform");
+      };
+      h.addEventListener("touchend", end, { passive: true });
+      h.addEventListener("touchcancel", end, { passive: true });
+    });
   }
 
-  function handleChapterListPointerEnd(e) {
-    if (!state.pressState || state.pressState.pointerId !== e.pointerId) return;
-    cancelLongPress();
+  /* Rebuilding a group must not drop keyboard or VoiceOver focus. */
+  function replaceKeepingFocus(container, content, keyAttr) {
+    const active = document.activeElement;
+    const key = active && active !== container && container.contains(active) ? active.getAttribute(keyAttr) : null;
+    container.replaceChildren(content);
+    if (key == null) return;
+    const next = [...container.querySelectorAll(`[${keyAttr}]`)].find((el) => el.getAttribute(keyAttr) === key);
+    if (next) focusNoScroll(next);
   }
 
-  function cancelLongPress() {
-    const ps = state.pressState;
-    if (!ps) return;
-    if (ps.timer) clearTimeout(ps.timer);
-    state.pressState = null;
+  function focusNoScroll(el) {
+    if (!el || typeof el.focus !== "function") return;
+    try {
+      el.focus({ preventScroll: true });
+    } catch (_) {
+      el.focus();
+    }
   }
 
-  /* ─────────────────────────────────────────────────────────────
-     PATH HELPERS
-  ───────────────────────────────────────────────────────────── */
+  /* ═════════════════════════════════════════════════════════════
+     LIBRARY
+  ═════════════════════════════════════════════════════════════ */
+  function openLibrary(opts = {}) {
+    if (!state.entries.length) return;
+    const current = state.byId.get(state.currentId);
+    state.libraryLanguage = current ? current.sourceLabel : state.sources[0];
+    renderLibrary({ scrollToCurrent: true });
+    openSheet(els.libraryDialog);
+    if (opts.focusSearch) requestAnimationFrame(() => focusNoScroll(els.searchInput));
+  }
+
+  function renderLibrary(opts = {}) {
+    renderLanguageSegment();
+    renderStats();
+    renderFilterChips();
+    renderChapterList();
+    if (opts.scrollToCurrent) {
+      requestAnimationFrame(() => {
+        const row = els.chapterList.querySelector('[aria-current="true"]');
+        const box = els.libraryScroll;
+        if (row) box.scrollTop = Math.max(0, row.offsetTop - box.clientHeight / 2 + row.offsetHeight / 2);
+        else box.scrollTop = 0;
+      });
+    }
+  }
+
+  function renderLanguageSegment() {
+    els.libraryLanguage.hidden = state.sources.length < 2;
+    const existing = els.libraryLanguage.querySelectorAll("input");
+    if (existing.length === state.sources.length && [...existing].every((el, i) => el.value === state.sources[i])) {
+      existing.forEach((el) => (el.checked = el.value === state.libraryLanguage));
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    const legend = document.createElement("legend");
+    legend.className = "sr-only";
+    legend.textContent = "Language";
+    frag.appendChild(legend);
+    state.sources.forEach((src, i) => {
+      const id = `libLang${i}`;
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "libraryLanguage";
+      input.id = id;
+      input.value = src;
+      input.checked = src === state.libraryLanguage;
+      const label = document.createElement("label");
+      label.htmlFor = id;
+      label.textContent = LANG_NAMES[src] || src;
+      if (LANG_CODES[src]) label.lang = LANG_CODES[src];
+      frag.append(input, label);
+    });
+    replaceKeepingFocus(els.libraryLanguage, frag, "value");
+  }
+
+  function renderStats() {
+    const list = state.bySource.get(state.libraryLanguage) || [];
+    let done = 0;
+    let reading = 0;
+    for (const e of list) {
+      const s = getReadStatus(e.id);
+      if (s === "done") done++;
+      else if (s === "reading") reading++;
+    }
+    els.statRead.textContent = done.toLocaleString();
+    els.statTotal.textContent = list.length.toLocaleString();
+    els.statReading.textContent = reading ? `${reading.toLocaleString()} in progress` : "";
+    els.statBar.style.width = list.length ? `${(done / list.length) * 100}%` : "0";
+  }
+
+  function filterEntries(list, filter) {
+    if (filter === "reading") return list.filter((e) => getReadStatus(e.id) === "reading");
+    if (filter === "bookmarks") return list.filter((e) => state.bookmarks.has(e.id));
+    if (filter === "offline") return list.filter((e) => state.offlineChapters.has(e.id));
+    return list;
+  }
+
+  function renderFilterChips() {
+    const list = state.bySource.get(state.libraryLanguage) || [];
+    const frag = document.createDocumentFragment();
+    for (const f of FILTERS) {
+      const count = f.id === "all" ? list.length : filterEntries(list, f.id).length;
+      if (f.id === "offline" && !count && !state.offline.supported) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.dataset.filter = f.id;
+      btn.setAttribute("aria-pressed", state.settings.filter === f.id ? "true" : "false");
+      btn.append(document.createTextNode(f.label));
+      if (f.id !== "all") {
+        const c = document.createElement("span");
+        c.className = "count";
+        c.textContent = count.toLocaleString();
+        btn.appendChild(c);
+      }
+      btn.addEventListener("click", () => {
+        state.settings.filter = f.id;
+        saveSettings();
+        for (const chip of els.filterChips.querySelectorAll(".chip")) {
+          chip.setAttribute("aria-pressed", chip.dataset.filter === f.id ? "true" : "false");
+        }
+        renderChapterList();
+        els.libraryScroll.scrollTop = 0;
+      });
+      frag.appendChild(btn);
+    }
+    replaceKeepingFocus(els.filterChips, frag, "data-filter");
+  }
+
+  function normalizeQuery(value) {
+    return asciiDigits(String(value || "").trim().toLowerCase());
+  }
+
+  /* Myanmar digits (၀–၉) → 0–9, so "အခန်း ၁၂" and "12" both match. */
+  function asciiDigits(text) {
+    return text.replace(/[၀-၉]/g, (d) => String(d.charCodeAt(0) - 0x1040));
+  }
+
+  function renderChapterList() {
+    clearTimeout(state.searchTimer);
+    state.listToken++; /* cancels a progressive render still in flight */
+    const list = state.bySource.get(state.libraryLanguage) || [];
+    const query = normalizeQuery(els.searchInput.value);
+    let items = filterEntries(list, state.settings.filter);
+    if (query) {
+      items = /^\d+$/.test(query)
+        ? items.filter((e) => e.episode != null && String(e.episode).startsWith(query))
+        : items.filter((e) => e.searchText.includes(query));
+    }
+
+    const frag = document.createDocumentFragment();
+    if (!items.length) {
+      const li = document.createElement("li");
+      li.className = "list-empty";
+      li.textContent = query
+        ? "No chapters match your search."
+        : state.settings.filter === "bookmarks"
+          ? "No bookmarks yet. Tap the bookmark icon while reading to save a chapter."
+          : state.settings.filter === "reading"
+            ? "Nothing in progress. Chapters you’ve started will appear here."
+            : state.settings.filter === "offline"
+              ? "Nothing downloaded yet. Use “Offline reading” in settings."
+              : "No chapters.";
+      frag.appendChild(li);
+      replaceKeepingFocus(els.chapterList, frag, "data-id");
+      return;
+    }
+
+    if (items.length <= LIST_BLOCK * 2) {
+      replaceKeepingFocus(els.chapterList, buildListSlice(items, 0, items.length), "data-id");
+      return;
+    }
+
+    /* 1,481 chapters per language: render the block around the current
+       chapter now and the rest one block per frame, so the contents open
+       instantly on phones. */
+    const token = state.listToken;
+    const current = Math.max(0, items.findIndex((e) => e.id === state.currentId));
+    let start = Math.floor(current / LIST_BLOCK) * LIST_BLOCK;
+    let end = Math.min(items.length, start + LIST_BLOCK);
+    replaceKeepingFocus(els.chapterList, buildListSlice(items, start, end), "data-id");
+
+    const step = () => {
+      if (token !== state.listToken) return;
+      if (end < items.length) {
+        const next = Math.min(items.length, end + LIST_BLOCK);
+        els.chapterList.appendChild(buildListSlice(items, end, next));
+        end = next;
+      }
+      if (start > 0) {
+        const prev = Math.max(0, start - LIST_BLOCK);
+        const box = els.libraryScroll;
+        const top = box.scrollTop;
+        const height = box.scrollHeight;
+        els.chapterList.prepend(buildListSlice(items, prev, start));
+        /* Keep the visible rows still. Chrome's scroll anchoring does this
+           itself once scrolled; Safari has no scroll anchoring. */
+        if (!SCROLL_ANCHORING || top === 0) box.scrollTop = top + (box.scrollHeight - height);
+        start = prev;
+      }
+      if (start > 0 || end < items.length) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  function buildListSlice(items, from, to) {
+    const frag = document.createDocumentFragment();
+    for (let i = from; i < to; i++) {
+      const entry = items[i];
+      if (i === 0 || items[i - 1].group !== entry.group) {
+        const gli = document.createElement("li");
+        gli.className = "ch-group";
+        gli.setAttribute("aria-hidden", "true");
+        gli.textContent = groupLabel(entry.group);
+        frag.appendChild(gli);
+      }
+      frag.appendChild(buildChapterRow(entry));
+    }
+    return frag;
+  }
+
+  function groupLabel(group) {
+    const m = String(group).match(/^(\d+)-(\d+)$/);
+    return m ? `Chapters ${Number(m[1])}–${Number(m[2])}` : group || "Chapters";
+  }
+
+  function buildChapterRow(entry) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ch-row";
+    btn.dataset.id = entry.id;
+    const status = getReadStatus(entry.id);
+    if (status === "done") btn.classList.add("is-done");
+    if (entry.id === state.currentId) btn.setAttribute("aria-current", "true");
+
+    const num = document.createElement("span");
+    num.className = "ch-num";
+    num.setAttribute("aria-hidden", "true");
+    num.textContent = entry.episode != null ? String(entry.episode) : "·";
+
+    const text = document.createElement("span");
+    text.className = "ch-text";
+    const title = document.createElement("span");
+    title.className = "ch-title";
+    title.lang = entry.lang || "";
+    title.textContent = entry.display.name;
+    const sub = document.createElement("span");
+    sub.className = "ch-sub";
+    sub.textContent = [entry.display.subEn, entry.display.subZh].filter(Boolean).join(" · ");
+    text.append(title, sub);
+
+    const stateBox = document.createElement("span");
+    stateBox.className = "ch-state";
+    const srBits = [];
+    if (state.bookmarks.has(entry.id)) {
+      stateBox.appendChild(iconEl("bookmark", "is-bookmark"));
+      srBits.push("bookmarked");
+    }
+    if (state.offlineChapters.has(entry.id)) {
+      stateBox.appendChild(iconEl("download"));
+      srBits.push("downloaded");
+    }
+    if (status === "done") {
+      stateBox.appendChild(iconEl("check", "is-done"));
+      srBits.push("finished");
+    } else if (status === "reading") {
+      const pct = getChapterProgress(entry.id).percent;
+      stateBox.appendChild(progressRing(pct));
+      srBits.push(`${Math.round(pct)}% read`);
+    }
+
+    const sr = document.createElement("span");
+    sr.className = "sr-only";
+    const numLabel = entry.display.eyebrow ? `${entry.display.eyebrow}: ` : "";
+    sr.textContent = srBits.length ? `, ${srBits.join(", ")}` : "";
+
+    btn.append(num, text, stateBox, sr);
+    btn.setAttribute(
+      "aria-label",
+      `${numLabel}${entry.display.name}${sr.textContent}${entry.id === state.currentId ? ", current chapter" : ""}`,
+    );
+    li.appendChild(btn);
+    return li;
+  }
+
+  function progressRing(percent) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "ring");
+    svg.setAttribute("viewBox", "0 0 20 20");
+    svg.setAttribute("aria-hidden", "true");
+    const c = 2 * Math.PI * 8;
+    const track = document.createElementNS(ns, "circle");
+    track.setAttribute("class", "ring-track");
+    track.setAttribute("cx", "10");
+    track.setAttribute("cy", "10");
+    track.setAttribute("r", "8");
+    const fill = document.createElementNS(ns, "circle");
+    fill.setAttribute("class", "ring-fill");
+    fill.setAttribute("cx", "10");
+    fill.setAttribute("cy", "10");
+    fill.setAttribute("r", "8");
+    fill.setAttribute("stroke-dasharray", `${(c * clamp(percent, 4, 100)) / 100} ${c}`);
+    svg.append(track, fill);
+    return svg;
+  }
+
+  function iconEl(name, extraClass) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", `icon${extraClass ? ` ${extraClass}` : ""}`);
+    svg.setAttribute("aria-hidden", "true");
+    const use = document.createElementNS(ns, "use");
+    use.setAttribute("href", `#i-${name}`);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  /* ═════════════════════════════════════════════════════════════
+     BOOKMARKS
+  ═════════════════════════════════════════════════════════════ */
+  function toggleBookmark(id) {
+    if (!id || !state.byId.has(id)) return;
+    const adding = !state.bookmarks.has(id);
+    if (adding) state.bookmarks.add(id);
+    else state.bookmarks.delete(id);
+    setStorageItem(BOOKMARKS_KEY, JSON.stringify([...state.bookmarks]));
+    updateBookmarkUI();
+    if (id === state.currentId) {
+      els.bookmarkBtn.classList.remove("pop");
+      void els.bookmarkBtn.offsetWidth;
+      els.bookmarkBtn.classList.add("pop");
+    }
+    showToast(adding ? "Bookmarked" : "Bookmark removed", { duration: 1400 });
+  }
+
+  function updateBookmarkUI() {
+    const on = Boolean(state.currentId && state.bookmarks.has(state.currentId));
+    els.bookmarkBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    const label = on ? "Remove bookmark" : "Bookmark this chapter";
+    els.bookmarkBtn.setAttribute("aria-label", label);
+    els.bookmarkBtn.title = label;
+    els.bookmarkBtn.disabled = !state.currentId;
+  }
+
+  function updateNavButtons() {
+    const entry = state.byId.get(state.currentId);
+    const list = entry ? state.bySource.get(entry.sourceLabel) || [] : [];
+    const busy = !entry || state.loading;
+    els.prevBtn.disabled = busy || entry.index <= 0;
+    els.nextBtn.disabled = busy || entry.index >= list.length - 1;
+  }
+
+  /* ═════════════════════════════════════════════════════════════
+     SETTINGS
+  ═════════════════════════════════════════════════════════════ */
+  function loadSettings() {
+    let raw = null;
+    try {
+      raw = JSON.parse(getStorageItem(SETTINGS_KEY) || "null");
+    } catch (_) {
+      raw = null;
+    }
+    return sanitizeSettings(raw);
+  }
+
+  function sanitizeSettings(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const legacySource = asNonEmpty(src.source);
+    let filter = FILTERS.some((f) => f.id === src.filter) ? src.filter : "";
+    if (!filter) {
+      filter = legacySource === "__bookmarks__" ? "bookmarks" : legacySource === "__offline__" ? "offline" : "all";
+    }
+    let language = asNonEmpty(src.language);
+    if (!language && legacySource && !legacySource.startsWith("__") && legacySource !== "all") {
+      language = legacySource;
+    }
+    /* Settings saved by the previous reader have no fontFamily. Its "eink"
+       theme (the default) looked exactly like "light": warm paper, not the
+       new high-contrast E-Ink, so carry it over as Paper. */
+    const legacyShape = raw && typeof raw === "object" && !("fontFamily" in raw);
+    const theme = legacyShape && src.theme === "eink" ? "light" : src.theme;
+    return {
+      theme: normalizeTheme(theme),
+      fontSize: normalizeFontSize(src.fontSize),
+      lineHeight: nearestLineHeight(num(src.lineHeight, defaultSettings.lineHeight)),
+      width: clamp(num(src.width, defaultSettings.width), WIDTH_MIN, WIDTH_MAX),
+      autoScrollSpeed: normalizeSpeed(src.autoScrollSpeed),
+      fontFamily: src.fontFamily === "sans" ? "sans" : "serif",
+      font: READER_FONTS.some((f) => f.id === src.font) ? src.font : defaultSettings.font,
+      justify: src.justify === true,
+      language,
+      filter,
+    };
+  }
+
+  function saveSettings() {
+    state.settings = sanitizeSettings(state.settings);
+    setStorageItem(SETTINGS_KEY, JSON.stringify(state.settings));
+  }
+
+  function normalizeTheme(value) {
+    const v = LEGACY_THEMES[value] || value;
+    return THEMES.includes(v) ? v : defaultSettings.theme;
+  }
+
+  function nearestLineHeight(value) {
+    let best = LINE_HEIGHTS[0];
+    for (const lh of LINE_HEIGHTS) if (Math.abs(lh - value) < Math.abs(best - value)) best = lh;
+    return best;
+  }
+
+  function normalizeFontSize(value) {
+    const n = num(value, defaultSettings.fontSize);
+    let best = FONT_SIZES[0];
+    for (const size of FONT_SIZES) if (Math.abs(size - n) < Math.abs(best - n)) best = size;
+    return best;
+  }
+
+  function normalizeSpeed(value) {
+    const n = num(value, defaultSettings.autoScrollSpeed);
+    return clamp(Math.round(n / SPEED_STEP) * SPEED_STEP, SPEED_MIN, SPEED_MAX);
+  }
+
+  function resolveTheme() {
+    const t = state.settings.theme;
+    if (t === "system") return MQ_DARK.matches ? "dark" : "light";
+    return t;
+  }
+
+  function applyTheme() {
+    const resolved = resolveTheme();
+    document.documentElement.setAttribute("data-theme", resolved);
+    if (els.themeColorMeta) els.themeColorMeta.content = THEME_BG[resolved] || THEME_BG.light;
+    const radio = els.themeSwatches.querySelector(`input[value="${state.settings.theme}"]`);
+    if (radio) radio.checked = true;
+  }
+
+  function stepFontSize(direction) {
+    const i = FONT_SIZES.indexOf(state.settings.fontSize);
+    const next = FONT_SIZES[clamp(i + direction, 0, FONT_SIZES.length - 1)];
+    if (next !== state.settings.fontSize) updateTypography({ fontSize: next });
+  }
+
+  function updateTypography(patch) {
+    preserveReadingPosition(() => {
+      Object.assign(state.settings, patch);
+      saveSettings();
+      applyTypography();
+    });
+    syncSettingsUI();
+  }
+
+  function applyTypography() {
+    const s = state.settings;
+    const root = document.documentElement;
+    root.style.setProperty("--reader-font-size", `${s.fontSize}px`);
+    root.style.setProperty("--reader-line-height", String(s.lineHeight));
+    root.style.setProperty("--reader-width", `${s.width}px`);
+    root.style.setProperty("--reader-align", s.justify ? "justify" : "left");
+    root.style.setProperty("--reader-hyphens", s.justify ? "auto" : "manual");
+    root.setAttribute("data-font", s.fontFamily);
+    const my = READER_FONTS.find((f) => f.id === s.font) || READER_FONTS[0];
+    root.style.setProperty("--font-my-reading", my.stack);
+  }
+
+  function syncSettingsUI() {
+    const s = state.settings;
+    const theme = els.themeSwatches.querySelector(`input[value="${s.theme}"]`);
+    if (theme) theme.checked = true;
+
+    els.fontSizeValue.textContent = String(s.fontSize);
+    els.fontSmallerBtn.disabled = s.fontSize <= FONT_SIZES[0];
+    els.fontLargerBtn.disabled = s.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
+
+    const ff = document.querySelector(`input[name="fontFamily"][value="${s.fontFamily}"]`);
+    if (ff) ff.checked = true;
+    const myFont = els.myFontTiles.querySelector(`input[value="${s.font}"]`);
+    if (myFont) myFont.checked = true;
+    /* Serif/Sans is for English text; Burmese chapters choose a Burmese font. */
+    const current = state.byId.get(state.currentId);
+    const burmese = Boolean(current && current.lang === "my");
+    els.typefaceSetting.hidden = burmese;
+    els.myFontSetting.hidden = !burmese;
+
+    let nearest = LINE_HEIGHTS[0];
+    for (const lh of LINE_HEIGHTS) if (Math.abs(lh - s.lineHeight) < Math.abs(nearest - s.lineHeight)) nearest = lh;
+    const lhInput = document.querySelector(`input[name="lineHeight"][value="${nearest}"]`);
+    if (lhInput) lhInput.checked = true;
+
+    els.justifyToggle.checked = s.justify;
+    els.widthRange.value = String(s.width);
+    els.widthValue.textContent = `${s.width}px`;
+    els.widthRange.style.setProperty("--fill", `${((s.width - WIDTH_MIN) / (WIDTH_MAX - WIDTH_MIN)) * 100}%`);
+
+    renderChapterLanguageOptions();
+    updateAutoScrollUI();
+    updateOfflineUI();
+    updateInstallUI();
+  }
+
+  /* One tile per Burmese reading font, each previewed in its own face. */
+  function renderMyFontTiles() {
+    const frag = document.createDocumentFragment();
+    for (const f of READER_FONTS) {
+      const label = document.createElement("label");
+      label.className = "font-tile";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "myFont";
+      input.value = f.id;
+      const sample = document.createElement("span");
+      sample.className = "font-tile-sample";
+      sample.lang = "my";
+      sample.style.fontFamily = f.stack;
+      sample.textContent = "သစ္စာတရား";
+      sample.setAttribute("aria-hidden", "true");
+      const name = document.createElement("span");
+      name.className = "font-tile-name";
+      name.textContent = f.label;
+      label.append(input, sample, name);
+      frag.appendChild(label);
+    }
+    els.myFontTiles.replaceChildren(frag);
+  }
+
+  function renderChapterLanguageOptions() {
+    const entry = state.byId.get(state.currentId);
+    if (!entry || state.sources.length < 2) {
+      els.languageSetting.hidden = true;
+      return;
+    }
+    els.languageSetting.hidden = false;
+    const frag = document.createDocumentFragment();
+    state.sources.forEach((src, i) => {
+      const id = `chLang${i}`;
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "chapterLanguage";
+      input.id = id;
+      input.value = src;
+      input.checked = src === entry.sourceLabel;
+      input.disabled = src !== entry.sourceLabel && !findCounterpart(entry, src);
+      const label = document.createElement("label");
+      label.htmlFor = id;
+      label.textContent = LANG_NAMES[src] || src;
+      if (LANG_CODES[src]) label.lang = LANG_CODES[src];
+      frag.append(input, label);
+    });
+    replaceKeepingFocus(els.chapterLanguage, frag, "value");
+  }
+
+  /* ═════════════════════════════════════════════════════════════
+     OFFLINE (service worker)
+  ═════════════════════════════════════════════════════════════ */
+  function initOfflineMode() {
+    const o = state.offline;
+    o.supported =
+      "serviceWorker" in navigator &&
+      (window.isSecureContext || ["localhost", "127.0.0.1"].includes(window.location.hostname));
+    updateOfflineUI();
+    if (!o.supported) return;
+
+    clearReloadFlag();
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (hasReloadFlag()) return;
+      setReloadFlag();
+      persistProgressNow();
+      flushProgressSave();
+      window.location.reload();
+    });
+    navigator.serviceWorker.addEventListener("message", handleServiceWorkerMessage);
+    navigator.serviceWorker
+      .register(OFFLINE_SW_URL, { updateViaCache: "none" })
+      .then((reg) => {
+        o.reg = reg;
+        if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        reg.update().catch(() => { });
+        reg.addEventListener("updatefound", () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener("statechange", () => {
+            if (installing.state === "installed" && reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
+          });
+        });
+        updateOfflineUI();
+      })
+      .catch((err) => {
+        o.error = String((err && err.message) || err);
+        updateOfflineUI();
+      });
+  }
+
+  function hasReloadFlag() {
+    try {
+      return sessionStorage.getItem(SW_RELOAD_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+  function setReloadFlag() {
+    try {
+      sessionStorage.setItem(SW_RELOAD_KEY, "1");
+    } catch (_) { }
+  }
+  function clearReloadFlag() {
+    try {
+      sessionStorage.removeItem(SW_RELOAD_KEY);
+    } catch (_) { }
+  }
+
+  function getOfflineTargets() {
+    const entry = state.byId.get(state.currentId);
+    const list = entry ? state.bySource.get(entry.sourceLabel) || [] : state.entries;
+    const start = entry ? entry.index : 0;
+    return list.slice(start, start + OFFLINE_WINDOW);
+  }
+
+  async function startOfflineDownload() {
+    const o = state.offline;
+    if (!o.supported || o.caching) return;
+    const targets = getOfflineTargets();
+    if (!targets.length) {
+      o.error = "No chapters indexed yet.";
+      updateOfflineUI();
+      return;
+    }
+    const urls = new Set(OFFLINE_SHELL_URLS);
+    for (const e of targets) urls.add(toReaderPath(e.path));
+
+    o.caching = true;
+    o.ready = false;
+    o.error = "";
+    o.done = 0;
+    o.total = urls.size;
+    o.targetIds = targets.map((e) => e.id);
+    o.targetCount = targets.length;
+    showToast(`Downloading ${targets.length} chapters…`, { progress: 0 });
+    updateOfflineUI();
+
+    try {
+      const reg = o.reg || (await navigator.serviceWorker.ready);
+      o.reg = reg;
+      const worker = reg.active || reg.waiting || reg.installing;
+      if (!worker) throw new Error("Offline support is still starting. Reload and try again.");
+      worker.postMessage({ type: "CACHE_URLS", urls: [...urls] });
+    } catch (err) {
+      o.caching = false;
+      o.error = String((err && err.message) || err);
+      hideToast();
+      updateOfflineUI();
+    }
+  }
+
+  function handleServiceWorkerMessage(e) {
+    const data = e && e.data && typeof e.data === "object" ? e.data : null;
+    if (!data || typeof data.type !== "string") return;
+    const o = state.offline;
+
+    if (data.type === "OFFLINE_PROGRESS") {
+      o.caching = true;
+      o.done = Math.max(0, Number(data.done) || 0);
+      o.total = Math.max(0, Number(data.total) || 0);
+      const pct = o.total ? Math.round((o.done / o.total) * 100) : 0;
+      showToast(`Downloading ${o.targetCount} chapters…`, {
+        progress: pct,
+        detail: `${o.done} of ${o.total} files · ${pct}%`,
+      });
+      updateOfflineUI();
+      return;
+    }
+
+    if (data.type === "OFFLINE_COMPLETE") {
+      o.caching = false;
+      const failed = Math.max(0, Number(data.failed) || 0);
+      const cachedUrls = Array.isArray(data.cachedUrls) ? new Set(data.cachedUrls) : null;
+      const cachedIds = o.targetIds.filter((id) => {
+        const entry = state.byId.get(id);
+        if (!entry) return false;
+        return cachedUrls ? cachedUrls.has(toAbsoluteUrl(toReaderPath(entry.path))) : failed === 0;
+      });
+      for (const id of cachedIds) state.offlineChapters.add(id);
+      setStorageItem(OFFLINE_CHAPTERS_KEY, JSON.stringify([...state.offlineChapters]));
+      o.ready = cachedIds.length > 0;
+      const complete = cachedIds.length === o.targetIds.length && failed === 0;
+      o.error = complete ? "" : `Saved ${cachedIds.length} of ${o.targetIds.length} chapters. ${failed} files failed.`;
+      showToast(complete ? "Ready for offline reading" : "Download finished with errors", {
+        progress: complete ? 100 : null,
+        detail: complete ? `${cachedIds.length} chapters saved on this device` : o.error,
+        duration: 3200,
+      });
+      updateOfflineUI();
+      if (els.libraryDialog.open) renderLibrary();
+      return;
+    }
+
+    if (data.type === "OFFLINE_ERROR") {
+      o.caching = false;
+      o.ready = false;
+      o.error = asNonEmpty(data.message) || "Offline download failed.";
+      hideToast();
+      updateOfflineUI();
+    }
+  }
+
+  /* The saved list can outlive the cache (an older release deleted it on
+     update, or the browser evicted storage). Keep only chapters really stored. */
+  async function verifyOfflineChapters() {
+    if (!state.offlineChapters.size || typeof caches === "undefined" || !caches.match) return;
+    const ids = [...state.offlineChapters];
+    let present;
+    try {
+      present = await Promise.all(
+        ids.map((id) => {
+          const entry = state.byId.get(id);
+          if (!entry) return false;
+          return caches.match(toAbsoluteUrl(toReaderPath(entry.path)), { ignoreVary: true }).then(Boolean);
+        }),
+      );
+    } catch (_) {
+      return;
+    }
+    /* A download finished meanwhile; its result is authoritative. */
+    if (state.offline.caching || state.offline.ready) return;
+    const missing = ids.filter((_, i) => !present[i]);
+    if (!missing.length) return;
+    for (const id of missing) state.offlineChapters.delete(id);
+    setStorageItem(OFFLINE_CHAPTERS_KEY, JSON.stringify([...state.offlineChapters]));
+    updateOfflineUI();
+    if (els.libraryDialog.open) renderLibrary();
+  }
+
+  function updateOfflineUI() {
+    const o = state.offline;
+    const btn = els.offlineBtn;
+    const status = els.offlineStatus;
+    const label = els.offlineBtnLabel;
+    const savedCount = state.offlineChapters.size;
+
+    if (!o.supported) {
+      btn.disabled = true;
+      label.textContent = "Unavailable";
+      status.textContent = "Offline reading needs HTTPS.";
+      return;
+    }
+    if (o.caching) {
+      btn.disabled = true;
+      label.textContent = "Saving…";
+      status.textContent = o.total ? `${o.done} of ${o.total} files` : "Preparing…";
+      return;
+    }
+    btn.disabled = !state.entries.length;
+    if (o.error) {
+      label.textContent = "Retry";
+      status.textContent = o.error;
+      return;
+    }
+    label.textContent = "Download";
+    const offlineNow = navigator.onLine ? "" : " You’re offline right now.";
+    status.textContent = savedCount
+      ? `${savedCount.toLocaleString()} chapters saved. Download the next ${OFFLINE_WINDOW} from here.${offlineNow}`
+      : `Save this chapter and the next ${OFFLINE_WINDOW - 1} to read without a connection.${offlineNow}`;
+  }
+
+  /* ═════════════════════════════════════════════════════════════
+     INSTALL (Add to Home Screen)
+  ═════════════════════════════════════════════════════════════ */
+  function isIOS() {
+    return (
+      /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+    );
+  }
+
+  function isStandalone() {
+    return window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
+  }
+
+  function updateInstallUI() {
+    if (isStandalone()) {
+      els.installCard.hidden = true;
+      return;
+    }
+    if (state.deferredInstall) {
+      els.installCard.hidden = false;
+      els.installBtn.hidden = false;
+      els.installNote.textContent = "Open it like an app — full screen, even offline.";
+      return;
+    }
+    if (isIOS()) {
+      els.installCard.hidden = false;
+      els.installBtn.hidden = true;
+      els.installNote.textContent = "Tap the Share button in Safari or Chrome, then choose “Add to Home Screen”.";
+      return;
+    }
+    els.installCard.hidden = true;
+  }
+
+  async function promptInstall() {
+    const prompt = state.deferredInstall;
+    if (!prompt) return;
+    prompt.prompt();
+    try {
+      await prompt.userChoice;
+    } catch (_) { }
+    state.deferredInstall = null;
+    updateInstallUI();
+  }
+
+  /* ═════════════════════════════════════════════════════════════
+     TOAST
+  ═════════════════════════════════════════════════════════════ */
+  function showToast(label, opts = {}) {
+    clearTimeout(state.toastTimer);
+    els.toastLabel.textContent = label || "";
+    els.toastDetail.textContent = opts.detail || "";
+    const hasProgress = typeof opts.progress === "number";
+    els.toastBarWrap.hidden = !hasProgress;
+    if (hasProgress) els.toastBar.style.width = `${clamp(opts.progress, 0, 100)}%`;
+    els.toast.hidden = false;
+    if (opts.duration) state.toastTimer = setTimeout(hideToast, opts.duration);
+  }
+
+  function hideToast() {
+    clearTimeout(state.toastTimer);
+    els.toast.hidden = true;
+  }
+
+  /* ═════════════════════════════════════════════════════════════
+     URL / PATH HELPERS
+  ═════════════════════════════════════════════════════════════ */
+  function idFromHash() {
+    const raw = window.location.hash.replace(/^#\/?/, "");
+    if (!raw) return null;
+    try {
+      return decodeURIComponent(raw);
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  function updateUrl(entry) {
+    try {
+      const hash = `#${encodeURI(entry.id)}`;
+      if (window.location.hash !== hash) history.replaceState(null, "", hash);
+    } catch (_) { }
+  }
+
   function toReaderPath(rootRelativePath) {
     return `../${rootRelativePath
       .split("/")
@@ -2821,23 +2461,18 @@
     }
   }
 
-  /* Walk every open Cache and return the first match as text.
-     Used when chapters live outside the service-worker scope
-     (the SW never sees the fetch, but cacheUrls() already stored them). */
   async function readCachedMarkdown(url) {
-    if (typeof caches === "undefined" || !caches || !caches.match) return null;
+    if (typeof caches === "undefined" || !caches.match) return null;
     try {
       const match = await caches.match(url, { ignoreVary: true });
       if (match && match.ok) return await match.text();
-    } catch (_) {
-      /* ignore */
-    }
+    } catch (_) { }
     return null;
   }
 
-  /* ─────────────────────────────────────────────────────────────
-     STORAGE
-  ───────────────────────────────────────────────────────────── */
+  /* ═════════════════════════════════════════════════════════════
+     STORAGE & UTILITIES
+  ═════════════════════════════════════════════════════════════ */
   function getStorageItem(key) {
     try {
       return window.localStorage.getItem(key);
@@ -2852,44 +2487,40 @@
     } catch (_) { }
   }
 
-  function readJSON(key, fallback) {
+  function readJSONWithLegacy(key, legacyKey) {
     try {
-      const raw = getStorageItem(key);
-      if (!raw) return cloneDefault(fallback);
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object")
-        return { ...fallback, ...parsed };
-      return cloneDefault(fallback);
+      const scoped = getStorageItem(key);
+      if (scoped !== null) return JSON.parse(scoped);
+      const legacy = legacyKey ? getStorageItem(legacyKey) : null;
+      if (legacy !== null) {
+        setStorageItem(key, legacy);
+        return JSON.parse(legacy);
+      }
+    } catch (_) { }
+    return null;
+  }
+
+  function loadIdSet(key) {
+    try {
+      const arr = JSON.parse(getStorageItem(key) || "[]");
+      return new Set(Array.isArray(arr) ? arr.filter((v) => typeof v === "string") : []);
     } catch (_) {
-      return cloneDefault(fallback);
+      return new Set();
     }
   }
 
-  function readJSONWithLegacy(key, legacyKey, fallback) {
-    const scoped = readJSON(key, fallback);
-    const hasScoped = getStorageItem(key) !== null;
-    if (hasScoped || !legacyKey) return scoped;
-
-    const hasLegacy = getStorageItem(legacyKey) !== null;
-    if (!hasLegacy) return scoped;
-
-    const legacyValue = readJSON(legacyKey, fallback);
-    setStorageItem(key, JSON.stringify(legacyValue));
-    return legacyValue;
+  function num(value, fallback) {
+    const n = Number(value);
+    return value === null || value === undefined || value === "" || !Number.isFinite(n) ? fallback : n;
   }
 
-  function cloneDefault(value) {
-    if (Array.isArray(value)) return [...value];
-    if (value && typeof value === "object") return { ...value };
-    return value;
-  }
-
-  /* ─────────────────────────────────────────────────────────────
-     UTILITIES
-  ───────────────────────────────────────────────────────────── */
   function clamp(value, min, max) {
     if (!Number.isFinite(value)) return min;
     return Math.min(Math.max(value, min), max);
+  }
+
+  function asNonEmpty(v) {
+    return typeof v === "string" ? v.trim() : "";
   }
 
   function escapeHtml(value) {
@@ -2901,10 +2532,8 @@
       .replace(/'/g, "&#39;");
   }
 
-  function addMediaQueryListener(query, listener) {
-    if (typeof query.addEventListener === "function")
-      query.addEventListener("change", listener);
-    else if (typeof query.addListener === "function")
-      query.addListener(listener);
+  function addMediaListener(query, listener) {
+    if (typeof query.addEventListener === "function") query.addEventListener("change", listener);
+    else if (typeof query.addListener === "function") query.addListener(listener);
   }
 })();

@@ -11,6 +11,17 @@ OUTPUT_PATH = Path(__file__).resolve().parent / "manifest.json"
 
 SOURCE_ORDER = ["eng-episodes", "burmese-episodes"]
 
+MYANMAR_DIGITS = "၀၁၂၃၄၅၆၇၈၉"
+MYANMAR_CHARS = re.compile(r"[\u1000-\u109f]")
+# "# Pursuit of the Truth Chapter 12", "Chapter 12: Name", "Title: Chapter 12 - Name",
+# "အခန်း ၁၂ - Name" -> captures the name (possibly empty).
+CHAPTER_LINE = re.compile(
+  r"^(?:#+\s*)?(?:Pursuit of the Truth\s*)?(?:Chapter|အခန်း)\s*[\d၀-၉]+\s*(?:[-–—:]\s*)?(.*)$",
+  re.IGNORECASE,
+)
+TITLE_LINE = re.compile(r"^Title\s*:\s*(.*)$", re.IGNORECASE)
+MAX_NAME_LENGTH = 160
+
 
 def main() -> None:
   check_only = parse_args()
@@ -20,7 +31,7 @@ def main() -> None:
     check_manifest(payload)
     return
 
-  OUTPUT_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+  OUTPUT_PATH.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
   print(f"Manifest written: {OUTPUT_PATH}")
   print(f"Sources indexed: {', '.join(payload['sources']) or '(none)'}")
   print(f"Chapters indexed: {payload['totalEntries']}")
@@ -60,7 +71,7 @@ def build_manifest_payload() -> dict:
           "sourceLabel": source_label,
           "path": relative_to_root,
           "group": group,
-          "title": build_title(markdown_file.stem),
+          "title": build_title(markdown_file, source_label, episode_number),
           "episode": episode_number,
           "_sourceRank": source_rank,
           "_episodeRank": episode_number if episode_number is not None else 10**12,
@@ -150,15 +161,63 @@ def extract_episode_number(stem: str) -> int | None:
   return int(match.group(1)) if match else None
 
 
-def build_title(stem: str) -> str:
-  normalized = stem.removesuffix("_eng")
-  episode = extract_episode_number(normalized)
+def build_title(markdown_file: Path, source_label: str, episode: int | None) -> str:
+  """Reader titles: "Chapter 12 - Name" (English) and
+  "အခန်း ၁၂ - Burmese name (English name)" (Burmese). The episode number always
+  comes from the file name; the name comes from the file's title/heading lines."""
+  normalized = markdown_file.stem.removesuffix("_eng")
+  if episode is None or not re.fullmatch(r"\d+", normalized):
+    clean = re.sub(r"[_-]+", " ", normalized).strip()
+    return clean.title() if clean else markdown_file.stem
 
-  if episode is not None and re.fullmatch(r"\d+", normalized):
-    return f"Chapter {episode}"
+  name = extract_chapter_name(markdown_file)
+  if source_label == "Burmese":
+    label = "အခန်း " + "".join(MYANMAR_DIGITS[int(d)] for d in str(episode))
+    if not name:
+      return label
+    burmese, english = split_english_gloss(name)
+    return f"{label} - {burmese} ({english})" if english else f"{label} - {name}"
 
-  clean = re.sub(r"[_-]+", " ", normalized).strip()
-  return clean.title() if clean else stem
+  return f"Chapter {episode} - {name}" if name else f"Chapter {episode}"
+
+
+def extract_chapter_name(markdown_file: Path) -> str:
+  try:
+    text = markdown_file.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+  except OSError:
+    return ""
+
+  lines = []
+  for raw in text.splitlines():
+    line = raw.strip()
+    if line:
+      lines.append(line)
+    if len(lines) >= 3:
+      break
+
+  for line in lines:
+    title = TITLE_LINE.match(line)
+    candidate = title.group(1).strip() if title else line
+    match = CHAPTER_LINE.match(candidate)
+    if match:
+      name = match.group(1).strip()
+      if name and len(name) <= MAX_NAME_LENGTH:
+        return name
+  return ""
+
+
+def split_english_gloss(name: str) -> tuple[str, str]:
+  """"ကျောက်တုံးမည်း (The Black Stone)" -> ("ကျောက်တုံးမည်း", "The Black Stone").
+  Burmese part numbers such as "(၁)" stay part of the name."""
+  match = re.match(r"^(.*\S)\s*\(([^()]+)\)\s*$", name)
+  if not match:
+    return name, ""
+  inner = match.group(2).strip()
+  if MYANMAR_CHARS.search(inner) or not re.search(r"[A-Za-z]", inner):
+    return name, ""
+  if not MYANMAR_CHARS.search(match.group(1)):
+    return name, ""
+  return match.group(1).strip(), inner
 
 
 if __name__ == "__main__":

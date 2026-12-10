@@ -1,31 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Pursuit of the Truth Reader">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#8a6842"/>
-      <stop offset="100%" stop-color="#5e4527"/>
-    </linearGradient>
-    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#fdf6e3"/>
-      <stop offset="100%" stop-color="#ebdfc2"/>
-    </linearGradient>
-  </defs>
-  <!-- Safe maskable zone: keep key art inside inner 80% -->
-  <rect width="512" height="512" rx="96" ry="96" fill="url(#bg)"/>
-  <!-- Open book -->
-  <g transform="translate(96 128)">
-    <!-- Pages -->
-    <path d="M0 32 Q160 0 160 48 L160 256 Q160 208 0 240 Z" fill="url(#page)" stroke="#4a3720" stroke-width="6" stroke-linejoin="round"/>
-    <path d="M320 32 Q160 0 160 48 L160 256 Q160 208 320 240 Z" fill="url(#page)" stroke="#4a3720" stroke-width="6" stroke-linejoin="round"/>
-    <!-- Spine -->
-    <path d="M160 48 L160 256" stroke="#4a3720" stroke-width="6" stroke-linecap="round"/>
-    <!-- Text lines -->
-    <g stroke="#8a6842" stroke-width="6" stroke-linecap="round" opacity="0.55">
-      <path d="M28 84 L132 72"/>
-      <path d="M28 116 L132 104"/>
-      <path d="M28 148 L112 138"/>
-      <path d="M188 72 L292 84"/>
-      <path d="M188 104 L292 116"/>
-      <path d="M188 138 L272 148"/>
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#41519A"/><stop offset="1" stop-color="#28336A"/></linearGradient></defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="40" y="40" width="432" height="432" rx="80" fill="none" stroke="#F7EEDD" stroke-opacity=".22" stroke-width="6"/>
+  <g>
+    <circle cx="256" cy="212" r="118" fill="none" stroke="#F7EEDD" stroke-opacity=".38" stroke-width="8"/>
+    <g fill="#F7EEDD">
+      <path d="M256 66 278 102 271 328h-30l-7-226z"/>
+      <path d="M184 330h144a9 9 0 0 1 0 18H184a9 9 0 0 1 0-18z"/>
+      <circle cx="180" cy="339" r="11"/>
+      <circle cx="332" cy="339" r="11"/>
+      <rect x="246" y="348" width="20" height="70" rx="5"/>
+      <circle cx="256" cy="434" r="17"/>
     </g>
+    <path d="M256 112v204" stroke="#232D5C" stroke-opacity=".4" stroke-width="5" stroke-linecap="round"/>
   </g>
 </svg>
